@@ -85,7 +85,7 @@ PROFILES={
  # Hardware not yet booted; firmware names from the drivers' MODULE_FIRMWARE declarations and linux-surface.
  'surface-pro-7':{
   'board':'Surface Pro 7',
-  'compat_sha256':'fc3d7d655215ab830bae6952978ce90ca9dfbe01491df77b05189b43aeab252d',  # kernel 6.18.21-gbrunch-sp7 modules + firmware + DRAS audio (speaker, internal mic, 3.5 mm jack) + iptsd + tinymix + sys.use_memfd + IPU4P camera (ov5693/ov8865, libcamera softISP; firmware local-only) + density 240 + camera fixes (sensor delays, native orientation, 10 ms flicker period, HAL log-levels file, ov8865 SCLK pixel rate, V4L2/DelayedControls debug (logger log-levels file) + periodic kernel log, ov8865 fine gain, ISYS dyndbg, filtered kernel log, IPU4P unpacked RAW only), binned max width, full-width source, debug off, SetupWizard skip, power drivers (pmc_core, RAPL, int340x) + powerlog + suspend_notifier + dw9719 suspend fix + PM kernel log + IPTS input exclusion + log rotation
+  'compat_sha256':'572a33fbfa3281ce08b5c1d004ec851b74083171a26b5898f9df68994d607257',  # kernel 6.18.21-gbrunch-sp7 modules + firmware + DRAS audio (speaker, internal mic, 3.5 mm jack) + iptsd + tinymix + sys.use_memfd + IPU4P camera (ov5693/ov8865, libcamera softISP; firmware local-only) + density 240 + camera fixes (sensor delays, native orientation, 10 ms flicker period, HAL log-levels file, ov8865 SCLK pixel rate, V4L2/DelayedControls debug (logger log-levels file) + periodic kernel log, ov8865 fine gain, ISYS dyndbg, filtered kernel log, IPU4P unpacked RAW only), binned max width, full-width source, debug off, SetupWizard skip, power drivers (pmc_core, RAPL, int340x) + powerlog + suspend_notifier + dw9719 suspend fix + PM kernel log + IPTS input exclusion + log rotation
   'kernel':True,
   'stock_modules':False,
   'evidence':'kernel 6.18 driver tables (i915 ICL, iwlwifi QuZ, surface_aggregator_registry sp7, surface_gpe DMI) and linux-surface; no device log yet',
@@ -100,7 +100,7 @@ PROFILES={
   # that domain the IPTS hidraw node, /dev/uinput and the /oem/surface binaries.
   'oem_files':[('surface/iptsd.sh','vendor_configs_file'),('surface/audiodump.sh','vendor_configs_file'),
                # Battery diagnostics: GBLOG/Power-Logs/power-DATE-{trace,detail}.txt (service gbrunch.powerlog).
-               ('surface/powerlog.sh','vendor_configs_file'),
+               ('power/powerlog.sh','vendor_configs_file'),
                # InputReader ignores the kernel IPTS inputs, whose removal on suspend aborted every suspend (file comment).
                ('input/excluded-input-devices.xml','vendor_configs_file'),
                # DRAS: Ruby's HAL config names the sofrt5682 card and never finds it ("internal card not found", device
@@ -192,7 +192,7 @@ service gbrunch.iptsd /system/bin/sh /oem/surface/iptsd.sh
     seclabel u:r:shell:s0
     disabled
 
-service gbrunch.powerlog /system/bin/sh /oem/surface/powerlog.sh
+service gbrunch.powerlog /system/bin/sh /oem/power/powerlog.sh
     class late_start
     capabilities SYSLOG
     user shell
@@ -343,7 +343,7 @@ on boot
  },
  'hp-dragonfly-g4':{
   'board':'8B63',
-  'compat_sha256':'5d64c091a52b26ca47068372268293739b8be04f9d0523b7c95408efa6aa47f2',  # + libcamera patches 0001-0007, hi556 anti-flicker (50 Hz), SetupWizard skip, powerlog + PM kernel log, stock suspend_notifier, ACPI power button kept, log rotation, power-button wake filter, S0ix diagnostics (pmcdiag + PCI/xe/cpuidle state)
+  'compat_sha256':'4c59986620ad51d100fb590fed587772e36c3e3dec88c2f0789780a53dcc4779',  # + libcamera patches 0001-0007, hi556 anti-flicker (50 Hz), SetupWizard skip, powerlog + PM kernel log, stock suspend_notifier, ACPI power button kept, log rotation, power-button wake filter, S0ix diagnostics (pmcdiag + PCI/xe/cpuidle state)
   # Physical test 2026-10-31: with defaults the RPL-U eDP primary plane faulted
   # ("[PLANE:33:plane 1A] fault", Y-tiled XRGB via DPT) and the panel went black.
   # These xe display options removed every fault; setup and apps then worked.
@@ -789,7 +789,10 @@ def main():
                 shutil.copyfile(f,tmp/'licenses'/e['name'])
         add_oem_firmware(tmp/'compat.ext4',[(e,f) for e,f in fetched if e['target']=='oem'])
         for rel,label in profile.get('oem_files',[]):
-            add_oem_file(tmp/'compat.ext4',PROFILE_DIR/a.profile/'oem'/rel,'/'+rel,label)
+            # A profile's own oem/ file wins; otherwise the shared one in profiles/common/oem.
+            src=PROFILE_DIR/a.profile/'oem'/rel
+            if not src.exists():src=PROFILE_DIR/'common'/'oem'/rel
+            add_oem_file(tmp/'compat.ext4',src,'/'+rel,label)
         if profile.get('vendor_files') or kspec or profile.get('policy_rules'):
             patch_tool_initrd(tmp/'tool-initrd.gz',profile.get('vendor_files',[]),PROFILE_DIR/a.profile,a.camera,no_stock_modules=bool(kspec),
                               policy_rules=profile.get('policy_rules',[]))

@@ -1,5 +1,6 @@
 #!/system/bin/sh
 # GBRUNCH power diagnostics (init service gbrunch.powerlog, uid shell, domain shell; started at boot_completed).
+# Shared by every profile (profiles/common/oem; installed as /oem/power/powerlog.sh).
 # A service of its own: the GBLOG logger's process group is killed when it finishes (~5 min after boot).
 # Output on GBLOG under Power-Logs/, one set of files per boot (the 5 newest boots are kept):
 # power-DATE-trace.txt: one line per minute for as long as the device runs (on battery: the discharge rate),
@@ -13,7 +14,8 @@
 #   end of a battery test survives): CPU frequency/EPP, idle states, mem_sleep, suspend stats, wakeup sources,
 #   thermal zones, RAPL limits and the runtime PM state of every PCI and HDA device.
 # power-DATE-kernel.txt: kernel log lines about suspend (PM core with pm_debug_messages, wakeup sources, aborts,
-#   s2idle, ACPI wake), appended each minute; capped at 2 MiB. The service has CAP_SYSLOG for dmesg.
+#   s2idle, ACPI wake, intel_pmc_core S0ix failure reports, gbrunch_pwrbtn_wake), appended each minute; capped at
+#   2 MiB. The service has CAP_SYSLOG for dmesg.
 # Stops after 7 days (about 1 MiB of trace).
 dir=/oem/logs/Power-Logs
 mkdir -p "$dir" || exit 1
@@ -25,7 +27,10 @@ trace="$stem-trace.txt"
 detail="$stem-detail.txt"
 klog="$stem-kernel.txt"
 klast=0
-bat=/sys/class/power_supply/BAT1
+# The first battery-type supply (BAT1 on the Surface Pro 7, BAT0 on most laptops).
+bat=
+for p in /sys/class/power_supply/*; do [ "$(cat $p/type 2>/dev/null)" = Battery ] && { bat=$p; break; }; done
+[ -n "$bat" ] || bat=/sys/class/power_supply/BAT0
 lpi=/sys/devices/system/cpu/cpuidle
 # Not named r: mksh (Android sh) has a built-in alias r (fc -e -) that shadows a function of that name.
 rd() { cat "$1" 2>/dev/null || echo -; }
@@ -46,7 +51,7 @@ energy_mwh() {
 # Appends the suspend-related kernel lines newer than the last one copied ([   263.816198] timestamps).
 dump_kernel() {
 	[ "$(stat -c %s "$klog" 2>/dev/null || echo 0)" -lt 2097152 ] || return
-	dmesg 2>/dev/null | grep -E 'PM: |suspend|Suspend|wakeup|Wakeup|wake up|Abort|abort|s2idle|Freezing|ACPI: (EC|PM|button)|LPS0|_DSM|surface_gpe|i2c_hid|ipts|failed to (suspend|resume)' \
+	dmesg 2>/dev/null | grep -E 'PM: |suspend|Suspend|wakeup|Wakeup|wake up|Abort|abort|s2idle|Freezing|ACPI: (EC|PM|button)|LPS0|_DSM|surface_gpe|i2c_hid|ipts|failed to (suspend|resume)|intel_pmc_core|gbrunch_pwrbtn' \
 		| awk -v last="$klast" '{ t = substr($0, 2, index($0, "]") - 2) + 0; if (t > last) print }' > "$klog.new"
 	if [ -s "$klog.new" ]; then
 		cat "$klog.new" >> "$klog"
