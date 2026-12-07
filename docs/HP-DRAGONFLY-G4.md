@@ -203,6 +203,22 @@ devices with `android.hardware.type.pc`) and have no width setting.
   3. `audio_config.xml`: sections with `JackDev` also need `JackSwitch` (the error is "missing field `JackSwitch`").
      The Dragonfly has no 3.5 mm jack, so only InternalMic (PCM 6), Speaker (PCM 0) and HDMI1-3 (PCM 3-5) are listed.
   Still missing: the internal microphone recording is untested.
+- Suspend (s2idle): Ruby's stock `suspend_notifier.ko` is loaded at post-fs-data (no modalias, and Ruby's
+  `init.insmod.rc` is not used), otherwise Android never suspends. The stock `drivers/acpi/button.c`
+  `acpi_button_resume()` reports `KEY_WAKEUP` on the ACPI "Power Button" after every resume. Ruby excludes that
+  device, but on the Dragonfly it is the only power key. So each RTC alarm wake turned the screen on for the
+  60 s activity timeout, even with the lid closed. The 2026-12-06 lid test cycled every ~78 s at ~5.7 W.
+  `gbrunch_pwrbtn_wake.ko` (`gki-modules/gbrunch-pwrbtn-wake`, early-init) drops that `KEY_WAKEUP` unless the
+  button's wakeup source counted a press during the suspend; `KEY_POWER` is never touched. QEMU test:
+  `gki-modules/gbrunch-pwrbtn-wake/test/run-qemu.py` on the stock bzImage. Hardware test 2026-12-06: alarm
+  wakes no longer turn the screen on, the lid wakes the system, and one press of the power button is enough.
+- Suspend power: **~2 W in s2idle, because the package never goes below PC3 (awake or suspended).** The
+  `gbrunch.pmcdiag` service (`oem/power/pmcdiag.sh`) logs intel_pmc_core debugfs to GBLOG `Power-Logs/pmc-*.txt`.
+  The cause is the installed aftermarket SSD (Fanxiang S501Q, MAXIO MAP1202), which reports `LnkCap: ASPM not
+  supported` on CPU root port 00:06.2. An Ubuntu live check (`s0ix-check`, i915) showed the same PC3 limit,
+  so xe is not the cause. With the SSD physically removed, the package reached PC10 and S0i3 in s2idle
+  (43 s of ~45 s). Detaching the SSD from the PCI bus in software was not enough. Fix: an NVMe with ASPM
+  L1.2 support.
 - Charging indicator: **works (physical test 2026-11-01).** Ruby's vendor modules ship ACPI `battery.ko` but not
   `ac.ko` (`Unable to find a module for acpi:ACPI0003`). The profile now loads an out-of-tree `ac.ko` from
   `/oem/modules` (init `insmod` in early-init, label `vendor_file`). The icon then switches between plugged and

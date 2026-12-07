@@ -1,0 +1,7 @@
+<!-- GBRUNCH HP Dragonfly G4: replaces Ruby's /vendor/etc/excluded-input-devices.xml (bind mount).
+     Ruby excludes "Power Button" because Chromebooks also report the power key through cros_ec_buttons or
+     the keyboard. On the Dragonfly the ACPI "Power Button" (LNXPWRBN) is the only source of the power key,
+     so with Ruby's list the button did nothing, the screen never turned off and the device never suspended
+     (device log 2026-12-06). Nothing is excluded here. -->
+<devices>
+</devices>

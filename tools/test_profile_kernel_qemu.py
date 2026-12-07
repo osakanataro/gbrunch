@@ -4,7 +4,8 @@
   test_profile_kernel_qemu.py --build DIR --out REPORT.json [--modules NAME ...] [--cpu Skylake-Client]
 
 Boots the kernel with a BusyBox initramfs that holds the dependency closure of the profile's first-stage
-modules plus --modules, insmods them in order, runs the AVX-VNNI user test (the kernel's built-in
+modules plus --modules, insmods them in order, runs the AVX-VNNI user test (and, when suspend_notifier is
+among the modules, a suspend-to-idle cycle through /dev/suspend_notifier, gki-kernel/test/suspend_notifier_test.c) (the kernel's built-in
 emulator must make a CPU model without AVX-VNNI execute VPDP* correctly) and powers off. The report
 records each insmod result, the emulator counters and the user-test verdict. QEMU does not emulate
 AVX-512, so only the ymm register path is exercised; the zmm path needs Ice Lake / Tiger Lake hardware.
@@ -30,6 +31,7 @@ done
 [ -e /dev/ashmem ] && echo "ASHMEM device present" || echo "ASHMEM device absent (memfd shim expected)"
 if [ -x /vnni_test ]; then /vnni_test; echo "vnni_test exit $?"; fi
 if [ -x /ashmem_test ]; then /ashmem_test; echo "ashmem_test exit $?"; fi
+if [ -x /suspend_notifier_test ] && [ -e /sys/class/misc/suspend_notifier ]; then /suspend_notifier_test; echo "suspend_notifier_test exit $?"; fi
 echo "EMULATED $(cat /sys/module/gbrunch_avxvnni/parameters/emulated 2>/dev/null) DECLINED $(cat /sys/module/gbrunch_avxvnni/parameters/declined 2>/dev/null)"
 echo GBRUNCH-QEMU-DONE
 poweroff -f
@@ -63,6 +65,11 @@ def main():
             r=subprocess.run(['gcc','-O2','-static','-o',str(w/'ashmem_test'),str(ROOT/'gki-kernel/test/ashmem_memfd_test.c')],capture_output=True,text=True)
             if r.returncode==0:ashmem=(w/'ashmem_test').read_bytes();entries.append(('ashmem_test',0o100755,ashmem))
             else:print('WARNING: gcc cannot build the ashmem test; skipping it',file=sys.stderr)
+        sn=None
+        if shutil.which('gcc') and any(m['file']=='suspend_notifier.ko' for m in closure):
+            r=subprocess.run(['gcc','-O2','-static','-o',str(w/'suspend_notifier_test'),str(ROOT/'gki-kernel/test/suspend_notifier_test.c')],capture_output=True,text=True)
+            if r.returncode==0:sn=(w/'suspend_notifier_test').read_bytes();entries.append(('suspend_notifier_test',0o100755,sn))
+            else:print('WARNING: gcc cannot build the suspend_notifier test; skipping it',file=sys.stderr)
         (w/'initrd.gz').write_bytes(gzip.compress(cpio_newc(entries),mtime=0))
         cmd=[a.qemu,'-machine','q35','-accel','tcg','-cpu',a.cpu,'-m','1024','-smp','2','-nographic','-no-reboot','-net','none',
              '-kernel',str(build/'kernel'),'-initrd',str(w/'initrd.gz'),
@@ -78,14 +85,15 @@ def main():
             'ashmem_device':'ASHMEM device present' in log,
             'vnni_test':None if vnni is None else ('PASSED' if 'vnni_test PASSED' in log else 'FAILED'),
             'ashmem_test':None if ashmem is None else ('PASSED' if 'ashmem_memfd_test PASSED' in log else 'FAILED'),
+            'suspend_notifier_test':None if sn is None else ('PASSED' if 'suspend_notifier_test PASSED' in log and 'Timed out waiting' not in log else 'FAILED'),
             'emulated':int(counters.group(1) or 0) if counters else None,'declined':int(counters.group(2) or 0) if counters else None,
             'completed':'GBRUNCH-QEMU-DONE' in log,'qemu_exit':r.returncode,'log_tail':log[-6000:]}
     allowed={n.replace('-','_')+'.ko' for n in a.allow_nodev}|{n+'.ko' for n in a.allow_nodev}
     report['allowed_failures']=sorted(f for f,v in insmod.items() if v!='OK' and f in allowed)
     report['passed']=(report['completed'] and report['uname']==spec['release'] and report['armed'] and bool(insmod) and all(v=='OK' or f in allowed for f,v in insmod.items())
-                      and set(insmod)==set(report['closure']) and report['vnni_test'] in ('PASSED',None) and report['ashmem_test'] in ('PASSED',None) and (vnni is None or bool(report['emulated'])))
+                      and set(insmod)==set(report['closure']) and report['vnni_test'] in ('PASSED',None) and report['ashmem_test'] in ('PASSED',None) and report['suspend_notifier_test'] in ('PASSED',None) and (vnni is None or bool(report['emulated'])))
     a.out.write_text(json.dumps(report,indent=2)+'\n')
-    print(json.dumps({k:report[k] for k in ['passed','uname','armed','ashmem_device','vnni_test','ashmem_test','emulated','declined','allowed_failures']}|{'insmod_ok':sum(v=='OK' for v in insmod.values()),'insmod_fail':sorted(f for f,v in insmod.items() if v!='OK')},indent=1))
+    print(json.dumps({k:report[k] for k in ['passed','uname','armed','ashmem_device','vnni_test','ashmem_test','suspend_notifier_test','emulated','declined','allowed_failures']}|{'insmod_ok':sum(v=='OK' for v in insmod.values()),'insmod_fail':sorted(f for f,v in insmod.items() if v!='OK')},indent=1))
     if not report['passed']:raise SystemExit(1)
 
 if __name__=='__main__':main()

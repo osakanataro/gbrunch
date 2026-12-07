@@ -28,7 +28,9 @@
     "gki-kernel/patches/0021-gbrunch-ipu6-dynamic-debug.patch",
     "gki-kernel/patches/0022-gbrunch-ov8865-pixel-rate-and-vblank.patch",
     "gki-kernel/patches/0023-gbrunch-ov8865-fine-analogue-gain.patch",
-    "gki-kernel/patches/0024-gbrunch-ipu4p-no-packed-raw.patch"
+    "gki-kernel/patches/0024-gbrunch-ipu4p-no-packed-raw.patch",
+    "gki-kernel/patches/0025-gbrunch-suspend-notifier.patch",
+    "gki-kernel/patches/0026-gbrunch-dw9719-suspend-best-effort.patch"
   ],
   "ramdisk_modules": [
     "i915"
@@ -49,6 +51,11 @@
     "IPU_BRIDGE": "m",
     "VIDEO_OV5693": "m",
     "VIDEO_OV8865": "m",
-    "INTEL_SKL_INT3472": "m"
+    "INTEL_SKL_INT3472": "m",
+    "INTEL_PMC_CORE": "m",
+    "INTEL_RAPL": "m",
+    "X86_PKG_TEMP_THERMAL": "m",
+    "INT340X_THERMAL": "m",
+    "GBRUNCH_SUSPEND_NOTIFIER": "m"
   }
 }

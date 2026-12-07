@@ -1,0 +1,13 @@
+<!-- GBRUNCH Surface Pro 7: input devices Android's InputReader does not open (bind-mounted over
+     /vendor/etc/excluded-input-devices.xml; the first entry is Ruby's own).
+     IPTS 045E:099F*: the kernel IPTS HID device's raw-data inputs. Touch and pen come from iptsd's
+     "IPTSD Virtual Touchscreen/Stylus" uinput devices. The kernel devices are removed while the MEI bus
+     suspends; with InputReader's EPOLLWAKEUP on them, that removal held the "event4/9/10" wakeup
+     sources and aborted every suspend ("Abort: Pending Wakeup Sources: event4 event9 event10",
+     device log 2026-12-06). Excluded, InputReader never opens them. -->
+<devices>
+    <device name="Power Button"/>
+    <device name="IPTS 045E:099F"/>
+    <device name="IPTS 045E:099F Touchscreen"/>
+    <device name="IPTS 045E:099F Stylus"/>
+</devices>

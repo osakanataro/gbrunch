@@ -40,6 +40,38 @@ LOGGER_CAPTURE='''    capture "$n-backlight-audio.txt" sh -c 'for d in /sys/clas
     capture "$n-battery.txt" sh -c 'dumpsys -t 5 battery; for d in /sys/class/power_supply/*; do echo "== $d -> $(readlink -f $d)"; for f in type online status capacity; do echo "$f=$(cat $d/$f)"; done; done'
 '''
 PROFILE_DIR=pathlib.Path(__file__).resolve().parents[1]/'profiles'
+# Every profile: skip Google's SetupWizard on a fresh install (profiles/common/gbrunch-skip-setup.sh explains why).
+# The script exits at once when the foreground user has finished setup, or when GBLOG holds keep-setupwizard.
+SKIP_SETUP_SCRIPT=PROFILE_DIR/'common'/'gbrunch-skip-setup.sh'
+# Every profile: GBLOG (256 MiB FAT) is never cleaned by the base logger, so it filled up (Dragonfly: 12 runs, 259 MB)
+# and every log stopped, including Power-Logs (2026-12-06). Before creating its run directory (which fails on a full
+# GBLOG), the logger now deletes the oldest Android-Logs runs until at most 5 remain and at least 40 MiB is free
+# (a run takes up to 24 MiB). Deletions are listed in GBLOG/log-rotation.txt (kept under 64 KiB).
+LOGGER_ROTATE_ANCHOR='mkdir -p "$base" || exit 1\n'
+LOGGER_ROTATE=r"""rotlog=/oem/logs/log-rotation.txt
+[ "$(stat -c %s "$rotlog" 2>/dev/null || echo 0)" -lt 65536 ] || { tail -c 32768 "$rotlog" > "$rotlog.tmp"; mv "$rotlog.tmp" "$rotlog"; }
+for old in $(ls "$base" 2>/dev/null | grep -E '^run-[0-9]' | sort); do
+    runs_now=$(ls "$base" 2>/dev/null | grep -E '^run-[0-9]' | wc -l)
+    free_now=$(df -k /oem/logs 2>/dev/null | awk 'END {print $4}')
+    # The logger's domain may not statfs the FAT (df prints only its header): estimate from the 256 MiB size.
+    case "$free_now" in ''|*[!0-9]*) free_now=$((262144 - 4096 - $(du -sk /oem/logs 2>/dev/null | awk '{print $1+0}'))) ;; esac
+    [ "$runs_now" -le 5 ] && [ "$free_now" -ge 40960 ] && break
+    rm -rf -- "/oem/logs/Android-Logs/$old"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') removed $old (runs $runs_now, freeKiB $free_now)" >> "$rotlog"
+done
+sync
+"""
+SKIP_SETUP_RC='''
+service gbrunch.skipsetup /system/bin/sh /oem/gbrunch-skip-setup.sh
+    user shell
+    group shell system
+    seclabel u:r:shell:s0
+    disabled
+    oneshot
+
+on property:sys.boot_completed=1
+    start gbrunch.skipsetup
+'''
 INIT_ANCHOR='''    mount none /oem/weaver-manifest.xml /vendor/etc/vintf/manifest/android.hardware.weaver-service.android-desktop.xml bind
 '''
 # target: 'initrd' -> /lib/firmware in the generated ramdisk (needed before /oem mounts),
@@ -53,7 +85,7 @@ PROFILES={
  # Hardware not yet booted; firmware names from the drivers' MODULE_FIRMWARE declarations and linux-surface.
  'surface-pro-7':{
   'board':'Surface Pro 7',
-  'compat_sha256':'580a190c3d2d7377c9745531b58c1a0be5d6a2fd0b1a97c4914b63459754565b',  # kernel 6.18.21-gbrunch-sp7 modules + firmware + DRAS audio (speaker, internal mic, 3.5 mm jack) + iptsd + tinymix + sys.use_memfd + IPU4P camera (ov5693/ov8865, libcamera softISP; firmware local-only) + density 240 + camera fixes (sensor delays, native orientation, 10 ms flicker period, HAL log-levels file, ov8865 SCLK pixel rate, V4L2/DelayedControls debug (logger log-levels file) + periodic kernel log, ov8865 fine gain, ISYS dyndbg, filtered kernel log, IPU4P unpacked RAW only), binned max width, full-width source, debug off
+  'compat_sha256':'fc3d7d655215ab830bae6952978ce90ca9dfbe01491df77b05189b43aeab252d',  # kernel 6.18.21-gbrunch-sp7 modules + firmware + DRAS audio (speaker, internal mic, 3.5 mm jack) + iptsd + tinymix + sys.use_memfd + IPU4P camera (ov5693/ov8865, libcamera softISP; firmware local-only) + density 240 + camera fixes (sensor delays, native orientation, 10 ms flicker period, HAL log-levels file, ov8865 SCLK pixel rate, V4L2/DelayedControls debug (logger log-levels file) + periodic kernel log, ov8865 fine gain, ISYS dyndbg, filtered kernel log, IPU4P unpacked RAW only), binned max width, full-width source, debug off, SetupWizard skip, power drivers (pmc_core, RAPL, int340x) + powerlog + suspend_notifier + dw9719 suspend fix + PM kernel log + IPTS input exclusion + log rotation
   'kernel':True,
   'stock_modules':False,
   'evidence':'kernel 6.18 driver tables (i915 ICL, iwlwifi QuZ, surface_aggregator_registry sp7, surface_gpe DMI) and linux-surface; no device log yet',
@@ -67,6 +99,10 @@ PROFILES={
   # uid system with groups uhid/input, which own the device nodes, so no CAP_DAC_OVERRIDE is needed; the rules give
   # that domain the IPTS hidraw node, /dev/uinput and the /oem/surface binaries.
   'oem_files':[('surface/iptsd.sh','vendor_configs_file'),('surface/audiodump.sh','vendor_configs_file'),
+               # Battery diagnostics: GBLOG/Power-Logs/power-DATE-{trace,detail}.txt (service gbrunch.powerlog).
+               ('surface/powerlog.sh','vendor_configs_file'),
+               # InputReader ignores the kernel IPTS inputs, whose removal on suspend aborted every suspend (file comment).
+               ('input/excluded-input-devices.xml','vendor_configs_file'),
                # DRAS: Ruby's HAL config names the sofrt5682 card and never finds it ("internal card not found", device
                # log 2026-11-10); these point it at the SOF HDA generic card like the Dragonfly profile does.
                ('audio/hal_audio.xml','vendor_configs_file'),('audio/audio_config.xml','vendor_configs_file'),
@@ -76,6 +112,7 @@ PROFILES={
                 ('/oem/audio/audio_config.xml','/vendor/etc/audio/sof-rt5682_alc5682ivs_tas2563/audio_config.xml'),
                 ('/oem/audio/mixer_paths.xml','/vendor/etc/audio/sof-rt5682_alc5682ivs_tas2563/mixer_paths.xml'),
                 ('/oem/audio/mixer_paths.xml','/vendor/etc/mixer_paths.xml'),
+                ('/oem/input/excluded-input-devices.xml','/vendor/etc/excluded-input-devices.xml'),
                 ('/vendor/firmware/intel/ipu/ipu4p_fw.bin','/oem/firmware/intel/ipu/ipu4p_fw.bin'),
                 ('/oem/camera/lib64','/vendor/lib64/libcamera')],
   # qemu.sf.lcd_density: the base init sets 160 (HP 15.6" 1080p); the SP7 panel is 12.3" 2736x1824 (267 dpi), where 160
@@ -116,6 +153,16 @@ PROFILES={
    ('shell','vendor_file','dir','search,read,open,getattr'),
    ('shell','vendor_configs_file','file','open,read,getattr,map'),
    ('shell','kmsg_device','chr_file','open,write,getattr'),
+   # gbrunch.powerlog: read-only power state; shell already reads sysfs, batteryinfo, mem_sleep and cpu.
+   ('shell','sysfs_thermal','dir','search,read,open,getattr'),
+   ('shell','sysfs_thermal','file','open,read,getattr'),
+   ('shell','sysfs_thermal','lnk_file','read,getattr'),
+   ('shell','sysfs_suspend_stats','dir','search,read,open,getattr'),
+   ('shell','sysfs_suspend_stats','file','open,read,getattr'),
+   ('shell','sysfs_power','file','open,read,getattr'),
+   ('shell','sysfs_wakeup','dir','search,read,open,getattr'),
+   ('shell','sysfs_wakeup','file','open,read,getattr'),
+   ('shell','sysfs_wakeup','lnk_file','read,getattr'),
    # gbrunch.audiodump (uid audio): the ALSA control node and /proc/asound for the mixer dump.
    ('shell','audio_device','chr_file','open,read,write,ioctl,getattr'),
    ('shell','audio_device','dir','search,read,open,getattr'),
@@ -135,7 +182,7 @@ PROFILES={
   'logger_extra':'''    [ -n "$kfollow" ] || { ( trap "" TERM HUP; while :; do dmesg | grep -vE "sof_event|eof_event|sof: |eof: |buffer|queue buf|iova|output pin 0: buffer|index:|get buffer list|send_token: STREAM_CAPTURE$|FW resp .. (STREAM_CAPTURE_ACK|STREAM_CAPTURE_DONE|PIN_DATA_READY|FRAME_SOF|FRAME_EOF)" | tail -c 524288 > "$run/live-kernel.tmp" && mv "$run/live-kernel.tmp" "$run/live-kernel.txt"; sleep 5; done ) & kfollow=$!; echo "LIVE_KERNEL pid=$kfollow" >> "$status"; }
     capture "$n-camera.txt" sh -c 'dmesg | grep -iE "ipu|ov5693|ov8865|ov7251|dw9719|int3472|INT33BE|INT347|isys|csi" | grep -vE "sof_event|eof_event" | tail -160; echo "== csi2 sof/eof events: $(dmesg | grep -c sof_event) sof, $(dmesg | grep -c eof_event) eof; last:"; dmesg | grep -E "sof_event|eof_event" | tail -6; ls -lZ /oem/firmware/intel/ipu /vendor/firmware/intel/ipu /dev/video* /dev/media* /dev/v4l-subdev* 2>&1 | head -40; for v in /sys/class/video4linux/*; do echo "$v $(cat $v/name)"; done | head -20; dumpsys -t 5 media.camera | head -120; logcat -b main,system -d -v threadtime -s libcamera:V gbrunch-camera:V camera_hal_adapter_AidlCameraProvider:V CameraService:V CameraProviderManager:V | tail -c 262144'
     capture "$n-audio-controls.txt" sh -c 'logcat -d -s gbrunch-audiodump:V | tail -c 393216'
-    capture "$n-touch.txt" sh -c 'dmesg | grep -iE "ipts|hidraw|uinput" | tail -60; echo "== gbrunch-iptsd (logcat)"; logcat -d -s gbrunch-iptsd:V | tail -40; echo "== /dev nodes"; ls -lZ /dev/hidraw* /dev/uinput 2>&1; echo "== input devices"; for d in /sys/class/input/input*; do echo "$d $(cat $d/name 2>/dev/null)"; done; echo "== service"; getprop init.svc.gbrunch.iptsd; ps -AZ | grep -E "iptsd|PID"; echo "== avc (kernel)"; dmesg | grep -E "avc:.*scontext=u:r:shell" | tail -40; echo "== avc (logcat)"; logcat -b events -d | grep -E "avc:.*scontext=u:r:shell" | tail -40; echo "== dumpsys input"; dumpsys -t 5 input | head -120'
+    capture "$n-touch.txt" sh -c 'dmesg | grep -iE "ipts|hidraw|uinput" | tail -60; echo "== gbrunch-iptsd (logcat)"; logcat -d -s gbrunch-iptsd:V | tail -80; echo "== /dev nodes"; ls -lZ /dev/hidraw* /dev/uinput 2>&1; echo "== input devices"; for d in /sys/class/input/input*; do echo "$d $(cat $d/name 2>/dev/null)"; done; echo "== service"; getprop init.svc.gbrunch.iptsd; ps -AZ | grep -E "iptsd|PID"; echo "== avc (kernel)"; dmesg | grep -E "avc:.*scontext=u:r:shell" | tail -40; echo "== avc (logcat)"; logcat -b events -d | grep -E "avc:.*scontext=u:r:shell" | tail -40; echo "== dumpsys input"; dumpsys -t 5 input | head -120'
 ''',
   'init_append':'''
 service gbrunch.iptsd /system/bin/sh /oem/surface/iptsd.sh
@@ -144,6 +191,21 @@ service gbrunch.iptsd /system/bin/sh /oem/surface/iptsd.sh
     group system uhid input
     seclabel u:r:shell:s0
     disabled
+
+service gbrunch.powerlog /system/bin/sh /oem/surface/powerlog.sh
+    class late_start
+    capabilities SYSLOG
+    user shell
+    group shell system log readproc
+    seclabel u:r:shell:s0
+    disabled
+    oneshot
+
+# pm_debug_messages: the kernel log names the wakeup source or step that aborts a suspend
+# (powerlog copies those lines to Power-Logs/power-DATE-kernel.txt).
+on property:sys.boot_completed=1
+    write /sys/power/pm_debug_messages 1
+    start gbrunch.powerlog
 
 service gbrunch.audiodump /system/bin/sh /oem/surface/audiodump.sh
     class late_start
@@ -213,6 +275,21 @@ on boot
    {'module':'cdc_ncm','stage':'post-fs-data'},
    {'module':'ax88179_178a','stage':'post-fs-data'},
    {'module':'asix','stage':'post-fs-data'},
+   # Power management (Ruby loads these from vendor_dlkm; Google's builds cannot load on this kernel): the PMC driver
+   # (S0ix quirks, SLP_S0 residency), RAPL power limits (powercap; Ruby's init.device-x86.rc opens them to the
+   # power HAL), package temperature, TCC offset cooling and the DPTF/processor thermal devices (Ice Lake 8086:8a03).
+   {'module':'intel_pmc_core','stage':'post-fs-data'},
+   {'module':'intel_pmc_core_pltdrv','stage':'post-fs-data'},
+   {'module':'intel_rapl_msr','stage':'post-fs-data'},
+   {'module':'x86_pkg_temp_thermal','stage':'post-fs-data'},
+   {'module':'intel_tcc_cooling','stage':'post-fs-data'},
+   {'module':'processor_thermal_device_pci_legacy','stage':'post-fs-data'},
+   {'module':'int3400_thermal','stage':'post-fs-data'},
+   {'module':'int3403_thermal','stage':'post-fs-data'},
+   {'module':'fan','stage':'post-fs-data'},
+   # /dev/suspend_notifier (kernel patch 0025) for Ruby's suspend_notification_service (class hal, starts after
+   # post-fs-data); without it the service exited at boot and suspend_diagnostics waited for it (log 2026-12-05).
+   {'module':'suspend_notifier','stage':'post-fs-data'},
   ],
   # Cameras (IPU4P, kernel patches 0007-0020): the GBRUNCH libcamera stack (camera/build.sh, --camera WORK/out) with the
   # Surface configuration from profiles/surface-pro-7/camera (front OV5693, rear OV8865, CC0 tuning from the IPU4P work).
@@ -266,7 +343,7 @@ on boot
  },
  'hp-dragonfly-g4':{
   'board':'8B63',
-  'compat_sha256':'d8bf4e2ad7ab5b8b0d262723cfe5b23c672feea14eea724601fef0775fa1d654',  # + libcamera patches 0001-0007, hi556 anti-flicker (50 Hz)
+  'compat_sha256':'5d64c091a52b26ca47068372268293739b8be04f9d0523b7c95408efa6aa47f2',  # + libcamera patches 0001-0007, hi556 anti-flicker (50 Hz), SetupWizard skip, powerlog + PM kernel log, stock suspend_notifier, ACPI power button kept, log rotation, power-button wake filter, S0ix diagnostics (pmcdiag + PCI/xe/cpuidle state)
   # Physical test 2026-10-31: with defaults the RPL-U eDP primary plane faulted
   # ("[PLANE:33:plane 1A] fault", Y-tiled XRGB via DPT) and the panel went black.
   # These xe display options removed every fault; setup and apps then worked.
@@ -281,7 +358,35 @@ on boot
   # Owned files under profiles/<name>/oem, written to /oem with the given SELinux label, and
   # file bind mounts added to init.gbrunch.rc early-init (init may mount on vendor_configs_file files).
   'oem_files':[('audio/hal_audio.xml','vendor_configs_file'),('audio/audio_config.xml','vendor_configs_file'),
-               ('audio/mixer_paths.xml','vendor_configs_file')],
+               ('audio/mixer_paths.xml','vendor_configs_file'),
+               # Battery and suspend diagnostics: GBLOG/Power-Logs/ (service gbrunch.powerlog), as on the Surface Pro 7.
+               ('power/powerlog.sh','vendor_configs_file'),
+               # S0ix diagnostics: GBLOG/Power-Logs/pmc-DATE.txt (service gbrunch.pmcdiag, root).
+               ('power/pmcdiag.sh','vendor_configs_file'),
+               # Keeps the ACPI Power Button, which Ruby's list excludes (file comment).
+               ('input/excluded-input-devices.xml','vendor_configs_file')],
+  # gbrunch.powerlog (domain shell): read-only power state; shell already reads sysfs, batteryinfo, mem_sleep and cpu.
+  'policy_rules':[
+   ('shell','sysfs_thermal','dir','search,read,open,getattr'),
+   ('shell','sysfs_thermal','file','open,read,getattr'),
+   ('shell','sysfs_thermal','lnk_file','read,getattr'),
+   ('shell','sysfs_suspend_stats','dir','search,read,open,getattr'),
+   ('shell','sysfs_suspend_stats','file','open,read,getattr'),
+   ('shell','sysfs_power','file','open,read,getattr'),
+   ('shell','sysfs_wakeup','dir','search,read,open,getattr'),
+   ('shell','sysfs_wakeup','file','open,read,getattr'),
+   ('shell','sysfs_wakeup','lnk_file','read,getattr'),
+   # gbrunch.pmcdiag (root, domain shell) reads /sys/kernel/debug/pmc_core; init mounts debugfs for it.
+   ('init','debugfs','filesystem','mount'),
+   ('init','sysfs','dir','mounton'),
+   ('shell','debugfs','dir','search,read,open,getattr'),
+   ('shell','debugfs','file','open,read,getattr'),
+   # GBLOG is vfat uid 2000 fmask/dmask 0077, so root needs DAC override to write there. Only uid 0 has the
+   # capability; adb shell (uid 2000) gains nothing.
+   ('shell','shell','capability','dac_override,dac_read_search'),
+   # PCI config space beyond the first 64 bytes needs CAP_SYS_ADMIN (pci_read_config in sysfs).
+   ('shell','shell','capability','sys_admin'),
+  ],
   # Files added to the locally derived GBVENDOR (vendor.erofs) by the tool VM. DRAS cannot resolve a
   # SKU/model on non-Google hardware (no ro.boot.product.hardware.id), so it reads its fallback paths
   # /vendor/etc/{audio_config,mixer_paths,volume_curves}.xml, which do not exist in Ruby's vendor.
@@ -313,7 +418,13 @@ on boot
   # excludes; without it the USB camera HAL fails V4L2 buffer allocation (black preview).
   'oem_modules':[
    {'file':'ac.ko','sha256':'773b704764e4b45ad853630c986634a54146ddcd65fbe5a0009ea6c421ffe680','stage':'early-init'},
+   # Drops the ACPI power button's KEY_WAKEUP after resumes it did not cause: the stock button driver reports it on
+   # every resume, so each RTC alarm wake turned the screen on, even with the lid closed (device log 2026-12-06).
+   {'file':'gbrunch_pwrbtn_wake.ko','sha256':'1b37a8aba6456d5417ae84d30b45bbb125381573aeb494102bc2d9cf0dfb7de0','stage':'early-init'},
    {'stock':'/vendor/lib/modules/system_heap.ko','stage':'early-init'},
+   # /dev/suspend_notifier (no modalias; Ruby loads it from modules.load via the excluded init.insmod.rc). Without it
+   # suspend_notification_service exits at once and Android never suspends (device log 2026-12-06).
+   {'stock':'/vendor/lib/modules/suspend_notifier.ko','stage':'post-fs-data'},
    {'stock':'/vendor/lib/modules/cs_dsp.ko','stage':'post-fs-data'},
    {'stock':'/vendor/lib/modules/snd-soc-cs-amp-lib.ko','stage':'post-fs-data'},
    {'file':'snd-soc-cs35l41-lib.ko','sha256':'e6fa3f7048e07641a68efc4a497280dcef83f0738f8a482f539e8250ae6f6712','stage':'post-fs-data'},
@@ -354,6 +465,33 @@ on boot
     write /sys/bus/pci/drivers/intel-ipu6/bind 0000:00:05.0
     wait /sys/bus/i2c/drivers/hi556/i2c-INT3537:00 10
     restart vendor.camera-provider-2-7-legacy-wrapper
+
+service gbrunch.powerlog /system/bin/sh /oem/power/powerlog.sh
+    class late_start
+    capabilities SYSLOG
+    user shell
+    group shell system log readproc
+    seclabel u:r:shell:s0
+    disabled
+    oneshot
+
+service gbrunch.pmcdiag /system/bin/sh /oem/power/pmcdiag.sh
+    class late_start
+    user root
+    group root shell system log readproc
+    seclabel u:r:shell:s0
+    disabled
+    oneshot
+
+# pm_debug_messages: the kernel log names the wakeup source or step that aborts a suspend
+# (powerlog copies those lines to Power-Logs/power-DATE-kernel.txt). warn_on_s0ix_failures: intel_pmc_core
+# logs the blocking PKGC/LPM status after each resume that missed S0ix (Dragonfly: never reaches PC10).
+on property:sys.boot_completed=1
+    write /sys/power/pm_debug_messages 1
+    write /sys/module/intel_pmc_core/parameters/warn_on_s0ix_failures 1
+    mount debugfs debugfs /sys/kernel/debug
+    start gbrunch.powerlog
+    start gbrunch.pmcdiag
 ''',
   # Extra post-fs-data commands. /data/vendor/camera is created by Ruby's excluded init.common.rc;
   # the camera effects pipeline caches there.
@@ -364,6 +502,7 @@ on boot
                 ('/oem/audio/mixer_paths.xml','/vendor/etc/audio/sof-rt5682_alc5682ivs_tas2563/mixer_paths.xml'),
                 # DRAS's fallback path (vendor_files below); bound so mixer changes need only GBRUNCH.
                 ('/oem/audio/mixer_paths.xml','/vendor/etc/mixer_paths.xml'),
+                ('/oem/input/excluded-input-devices.xml','/vendor/etc/excluded-input-devices.xml'),
                 # Camera stack (directory bind; Ruby's own libcamera plugins there are unused).
                 ('/oem/camera/lib64','/vendor/lib64/libcamera')],
   # Extra early-init commands, after the binds. Ruby sets this in the excluded init.fatcat.rc (to its own
@@ -695,6 +834,14 @@ def main():
             f=a.surface/c['file']
             if sha(f)!=c['sha256']:raise ValueError('surface file hash mismatch: %s'%f)
             add_oem_file(tmp/'compat.ext4',f,'/surface/'+c['file'],c.get('label','vendor_file'),c.get('mode','0644'))
+        add_oem_file(tmp/'compat.ext4',SKIP_SETUP_SCRIPT,'/gbrunch-skip-setup.sh','shell_data_file')
+        rc=tmp/'init-skipsetup.rc'
+        subprocess.run(['debugfs','-R','dump /init.gbrunch.rc %s'%rc,str(tmp/'compat.ext4')],check=True,capture_output=True,env=ENV)
+        text=rc.read_text();rc.unlink()
+        replace_oem_text(tmp/'compat.ext4','/init.gbrunch.rc',text[-200:],text[-200:]+SKIP_SETUP_RC)
+        # (the real base image ships the logger; small test images do not)
+        if subprocess.run(['debugfs','-R','stat /gbrunch-logger.sh',str(tmp/'compat.ext4')],capture_output=True,text=True,env=ENV).stdout:
+            replace_oem_text(tmp/'compat.ext4','/gbrunch-logger.sh',LOGGER_ROTATE_ANCHOR,LOGGER_ROTATE_ANCHOR+LOGGER_ROTATE)
         if profile.get('init_append'):
             rc=tmp/'init-append.rc'
             subprocess.run(['debugfs','-R','dump /init.gbrunch.rc %s'%rc,str(tmp/'compat.ext4')],check=True,capture_output=True,env=ENV)

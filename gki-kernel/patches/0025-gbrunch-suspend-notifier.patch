@@ -1,0 +1,259 @@
+From: GBRUNCH
+Subject: [PATCH] misc: add /dev/suspend_notifier (Android desktop suspend notification)
+
+Ruby's suspend_notification_service (com.android.desktop.power.ISuspendNotificationService)
+opens /dev/suspend_notifier, which Google's kernel gets from the vendor_dlkm module
+suspend_notifier.ko (GPL, no public source). A replacement kernel cannot load that build,
+so the service exited at boot and suspend_diagnostics waited for it every second
+(Surface Pro 7 log, 2026-12-05) while the device never suspended. This driver provides the
+same interface: exclusive open; read returns {u64 event, u64 token} (1 = suspend prepare,
+2 = resumed); writing the 8-byte token acknowledges; the PM notifier waits up to 125
+jiffies for the acknowledgment before suspend, a signal aborts the suspend.
+
+diff -urN a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+--- a/drivers/misc/Kconfig	2026-12-05 19:53:42.066130827 +0900
++++ b/drivers/misc/Kconfig	2026-12-05 19:53:42.090818467 +0900
+@@ -670,6 +670,16 @@
+ 
+ 		Say N here unless you know what you are doing.
+ 
++config GBRUNCH_SUSPEND_NOTIFIER
++	tristate "GBRUNCH /dev/suspend_notifier (Android desktop suspend notification)"
++	depends on PM_SLEEP
++	help
++	  Character device /dev/suspend_notifier with the interface of the
++	  suspend_notifier module of Google's Android desktop kernel, used by
++	  suspend_notification_service (ISuspendNotificationService): it
++	  reports suspend and resume to user space and waits briefly for an
++	  acknowledgment before suspending.
++
+ source "drivers/misc/c2port/Kconfig"
+ source "drivers/misc/eeprom/Kconfig"
+ source "drivers/misc/cb710/Kconfig"
+diff -urN a/drivers/misc/Makefile b/drivers/misc/Makefile
+--- a/drivers/misc/Makefile	2026-12-05 19:53:42.066177390 +0900
++++ b/drivers/misc/Makefile	2026-12-05 19:53:42.090908202 +0900
+@@ -78,3 +78,4 @@
+ obj-$(CONFIG_MISC_RP1)		+= rp1/
+ obj-$(CONFIG_PKVM_SMC_FILTER)	+= pkvm-smc/
+ obj-$(CONFIG_PKVM_IOMMU_TEMPLATE)  += pkvm-iommu-temp/
++obj-$(CONFIG_GBRUNCH_SUSPEND_NOTIFIER)	+= suspend_notifier.o
+diff -urN a/drivers/misc/suspend_notifier.c b/drivers/misc/suspend_notifier.c
+--- a/drivers/misc/suspend_notifier.c	1970-01-01 09:00:00.000000000 +0900
++++ b/drivers/misc/suspend_notifier.c	2026-12-05 19:53:42.068972933 +0900
+@@ -0,0 +1,215 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * GBRUNCH: /dev/suspend_notifier for kernels that cannot load Ruby's suspend_notifier.ko (a GPL vendor_dlkm
++ * module built for Google's kernel; no public source). Same user-space interface, as used by Ruby's
++ * /vendor/bin/hw/suspend_notification_service (com.android.desktop.power.ISuspendNotificationService):
++ *
++ *  - one opener at a time (-EBUSY otherwise);
++ *  - read(2) of at least 16 bytes blocks until a PM event and returns { u64 event; u64 token; }
++ *    with event 1 = suspend prepare (PM_SUSPEND_PREPARE), 2 = resumed (PM_POST_SUSPEND);
++ *  - write(2) of exactly 8 bytes acknowledges the event whose token it carries;
++ *  - before suspending, the PM notifier waits up to 125 jiffies (500 ms at HZ=250) for that
++ *    acknowledgment; a signal while waiting aborts the suspend (notifier_from_errno(-EINTR)),
++ *    a timeout or a closed device does not.
++ */
++#include <linux/fs.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/spinlock.h>
++#include <linux/suspend.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++
++#define SN_EVENT_SUSPEND	1
++#define SN_EVENT_RESUME		2
++#define SN_ACK_TIMEOUT		125	/* jiffies, as in Ruby's module */
++
++struct sn_event {
++	u64 event;
++	u64 token;
++};
++
++static struct {
++	spinlock_t lock;
++	u64 event;
++	u64 token;		/* token of the pending suspend event, 0 = none */
++	u64 next_token;
++	bool opened;
++	bool pending;		/* an event not yet read */
++	bool acked;
++	wait_queue_head_t read_wq;
++	wait_queue_head_t ack_wq;
++} sn;
++
++static bool sn_get(bool *v)
++{
++	unsigned long flags;
++	bool r;
++
++	spin_lock_irqsave(&sn.lock, flags);
++	r = *v;
++	spin_unlock_irqrestore(&sn.lock, flags);
++	return r;
++}
++
++static bool sn_ack_done(void)
++{
++	unsigned long flags;
++	bool r;
++
++	spin_lock_irqsave(&sn.lock, flags);
++	r = !sn.opened || sn.acked;
++	spin_unlock_irqrestore(&sn.lock, flags);
++	return r;
++}
++
++static int suspend_notifier_cb(struct notifier_block *nb, unsigned long action, void *data)
++{
++	unsigned long flags;
++	long ret;
++	int result = NOTIFY_OK;
++
++	spin_lock_irqsave(&sn.lock, flags);
++	if (action == PM_SUSPEND_PREPARE)
++		sn.event = SN_EVENT_SUSPEND;
++	else if (action == PM_POST_SUSPEND)
++		sn.event = SN_EVENT_RESUME;
++	else {
++		spin_unlock_irqrestore(&sn.lock, flags);
++		return NOTIFY_OK;
++	}
++	sn.pending = true;
++	sn.token = sn.next_token++;
++	sn.acked = false;
++	wake_up_interruptible(&sn.read_wq);
++	spin_unlock_irqrestore(&sn.lock, flags);
++
++	if (action != PM_SUSPEND_PREPARE)
++		return NOTIFY_OK;
++
++	if (!sn_ack_done()) {
++		ret = wait_event_interruptible_timeout(sn.ack_wq, sn_ack_done(), SN_ACK_TIMEOUT);
++		if (ret == -ERESTARTSYS) {
++			pr_warn("suspend_notifier: Caught signal while waiting for userspace acknowledgment.\n");
++			result = notifier_from_errno(-EINTR);
++		} else if (ret == 0) {
++			pr_err("suspend_notifier: Timed out waiting for userspace acknowledgment!\n");
++		}
++	}
++	spin_lock_irqsave(&sn.lock, flags);
++	sn.token = 0;
++	spin_unlock_irqrestore(&sn.lock, flags);
++	return result;
++}
++
++static struct notifier_block sn_nb = {
++	.notifier_call = suspend_notifier_cb,
++};
++
++static ssize_t device_read(struct file *file, char __user *buf, size_t count, loff_t *ppos)
++{
++	struct sn_event ev;
++	unsigned long flags;
++
++	if (count < sizeof(ev))
++		return -EINVAL;
++	if (wait_event_interruptible(sn.read_wq, sn_get(&sn.pending)))
++		return -EINTR;
++	spin_lock_irqsave(&sn.lock, flags);
++	ev.event = sn.event;
++	ev.token = sn.token;
++	sn.pending = false;
++	spin_unlock_irqrestore(&sn.lock, flags);
++	if (copy_to_user(buf, &ev, sizeof(ev)))
++		return -EFAULT;
++	return sizeof(ev);
++}
++
++static ssize_t device_write(struct file *file, const char __user *buf, size_t count, loff_t *ppos)
++{
++	unsigned long flags;
++	u64 token = 0;
++
++	if (count != sizeof(token))
++		return -EINVAL;
++	if (copy_from_user(&token, buf, sizeof(token)))
++		return -EFAULT;
++	spin_lock_irqsave(&sn.lock, flags);
++	if (sn.token && sn.token == token) {
++		sn.acked = true;
++		wake_up_interruptible(&sn.ack_wq);
++	}
++	spin_unlock_irqrestore(&sn.lock, flags);
++	return sizeof(token);
++}
++
++static int device_open(struct inode *inode, struct file *file)
++{
++	unsigned long flags;
++	int ret = 0;
++
++	spin_lock_irqsave(&sn.lock, flags);
++	if (sn.opened)
++		ret = -EBUSY;
++	else
++		sn.opened = true;
++	spin_unlock_irqrestore(&sn.lock, flags);
++	return ret;
++}
++
++static int device_release(struct inode *inode, struct file *file)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&sn.lock, flags);
++	sn.opened = false;
++	wake_up_interruptible(&sn.ack_wq);
++	spin_unlock_irqrestore(&sn.lock, flags);
++	return 0;
++}
++
++static const struct file_operations sn_fops = {
++	.owner = THIS_MODULE,
++	.read = device_read,
++	.write = device_write,
++	.open = device_open,
++	.release = device_release,
++};
++
++static struct miscdevice sn_misc = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "suspend_notifier",
++	.fops = &sn_fops,
++};
++
++static int __init suspend_notifier_init(void)
++{
++	int ret;
++
++	spin_lock_init(&sn.lock);
++	init_waitqueue_head(&sn.read_wq);
++	init_waitqueue_head(&sn.ack_wq);
++	sn.next_token = 1;
++	ret = misc_register(&sn_misc);
++	if (ret) {
++		pr_err("suspend_notifier: Failed to register misc device\n");
++		return ret;
++	}
++	ret = register_pm_notifier(&sn_nb);
++	if (ret) {
++		pr_err("suspend_notifier: Failed to register PM notifier\n");
++		misc_deregister(&sn_misc);
++	}
++	return ret;
++}
++
++static void __exit suspend_notifier_exit(void)
++{
++	unregister_pm_notifier(&sn_nb);
++	misc_deregister(&sn_misc);
++}
++
++module_init(suspend_notifier_init);
++module_exit(suspend_notifier_exit);
++MODULE_DESCRIPTION("GBRUNCH /dev/suspend_notifier (interface of Ruby's suspend_notifier module)");
++MODULE_LICENSE("GPL");

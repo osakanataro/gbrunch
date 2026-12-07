@@ -11,7 +11,10 @@ while [ "$i" -lt 60 ]; do
 		[ -e "$d" ] || continue
 		if /oem/surface/bin/iptsd-check-device -q -t touchscreen "$d" 2>/dev/null; then
 			log "starting iptsd on $d"
-			exec /oem/surface/bin/iptsd "$d"
+			# iptsd's own messages (device, mode, "Stylus is disabled!", errors) go to logcat line by line.
+			/oem/surface/bin/iptsd "$d" 2>&1 | while IFS= read -r l; do log "iptsd: $l"; done
+			log "iptsd exited"
+			exit 0
 		fi
 	done
 	i=$((i + 1))

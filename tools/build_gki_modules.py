@@ -45,6 +45,9 @@ MODULES={
                 'snd-soc-cs35l41-lib-y := cs35l41-lib.o\n'
                 'snd-hda-scodec-cs35l41-y := cs35l41_hda.o cs35l41_hda_property.o\n'
                 'snd-hda-scodec-cs35l41-spi-y := cs35l41_hda_spi.o\n'),
+ # Drops the ACPI power button's KEY_WAKEUP after resumes the button did not cause (alarm wakes
+ # turned the screen on with the lid closed; see the source header).
+ 'gbrunch-pwrbtn-wake':(['gbrunch:gbrunch-pwrbtn-wake/gbrunch_pwrbtn_wake.c'],'obj-m := gbrunch_pwrbtn_wake.o\n'),
  # Unmodified upstream ipu-bridge (CONFIG_IPU_BRIDGE=n in the stock kernel and in Ruby's intel-ipu6.ko)
  # and the shim that runs it on the IPU6 PCI device. Load ipu-bridge first.
  'ipu6-bridge':(['drivers/media/pci/intel/ipu-bridge.c','gbrunch:gbrunch-ipu6-bridge/gbrunch_ipu6_bridge.c',

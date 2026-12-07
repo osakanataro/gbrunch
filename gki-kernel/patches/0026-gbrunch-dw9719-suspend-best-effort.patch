@@ -1,0 +1,34 @@
+From: GBRUNCH
+Subject: [PATCH] media: dw9719: do not fail suspend when the VCM does not answer
+
+On the Surface Pro 7 the dw9719 VCM of the rear ov8865 camera (i2c-INT347A:00-VCM) is
+powered together with the sensor; ipu-bridge gives it a dummy "vdd" regulator. The first
+autosuspend after probe runs after the sensor has powered down, so parking the lens fails with
+-EREMOTEIO (-121), the runtime suspend fails and the device stays runtime-active.
+pm_runtime_force_suspend() then calls the same callback on every system suspend, and every
+suspend attempt aborted with "Device i2c-INT347A:00-VCM failed to suspend: error -121"
+(Surface Pro 7 log, 2026-12-06: 0 successful suspends and 57 failed ones in 107 minutes).
+Make parking the lens best effort and power down regardless.
+
+diff -urN a/drivers/media/i2c/dw9719.c b/drivers/media/i2c/dw9719.c
+--- a/drivers/media/i2c/dw9719.c	2026-12-05 23:09:53.839432508 +0900
++++ b/drivers/media/i2c/dw9719.c	2026-12-05 23:09:53.852950256 +0900
+@@ -269,8 +269,16 @@
+ 	for (val = dw9719->ctrls.focus->val; val >= 0;
+ 	     val -= DW9719_CTRL_STEPS) {
+ 		ret = dw9719_t_focus_abs(dw9719, val);
+-		if (ret)
+-			return ret;
++		if (ret) {
++			/*
++			 * GBRUNCH: the VCM is not answering (on the Surface Pro 7 its supply
++			 * follows the ov8865 sensor and is off once the sensor powers down).
++			 * Parking the lens is best effort: failing here left the device
++			 * runtime-active and aborted every system suspend with -EREMOTEIO.
++			 */
++			dev_dbg(dev, "lens not parked (%d)\n", ret);
++			break;
++		}
+ 
+ 		usleep_range(DW9719_CTRL_DELAY_US, DW9719_CTRL_DELAY_US + 10);
+ 	}

@@ -49,3 +49,8 @@ runs out of space and restarts repeatedly. reset-firstboot.sh returns a disk to 
 (userdata erased, logs on GBLOG kept). Android logs are written to the GBLOG partition
 (FAT, label GBRUNCH_LOG, Android-Logs/run-*/): read it from Linux after a test.
 System updates (OTA) do not apply to this installation; a new Google recovery comes as a new kit (see C).
+Google's setup wizard asks a fresh install for a mandatory system update that cannot apply here, and
+it cannot be skipped offline. So on first boot gbrunch marks setup complete, disables the wizard and opens
+the desktop; add your Google account afterwards in Settings. A disk that already finished setup is never
+changed. To get the stock wizard, create an empty file named keep-setupwizard on GBLOG (GBRUNCH_LOG)
+before the first boot. What happened is logged to GBLOG/skip-setup.txt.

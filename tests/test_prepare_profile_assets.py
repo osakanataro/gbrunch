@@ -43,7 +43,9 @@ class ProfileAssetTests(unittest.TestCase):
         (kit/'firmware/i915').mkdir(parents=True);(kit/'firmware/i915/old.bin').write_bytes(b'old')
         (kit/'native-grub.cfg').write_text(GRUB);(kit/'licenses/x.txt').write_text('x')
         root=self.t/'root';(root/'firmware/intel').mkdir(parents=True)
+        (root/'init.gbrunch.rc').write_text('on early-init\n    write /sys/module/firmware_class/parameters/path /oem/firmware\n')
         subprocess.run(['mke2fs','-q','-t','ext4','-d',str(root),str(kit/'compat.ext4'),'8M'],check=True)
+        subprocess.run(['debugfs','-w','-R','ea_set /init.gbrunch.rc security.selinux u:object_r:vendor_configs_file:s0',str(kit/'compat.ext4')],check=True,capture_output=True)
         files={str(f.relative_to(kit)):sha(f.read_bytes()) for f in kit.rglob('*') if f.is_file()}
         (kit/'native-assets.json').write_text(json.dumps({'scope':'test','cmdline':'rdinit=/init drm.debug=0 androidboot.init_rc=/oem/init.gbrunch.rc','firmware':[{'name':'i915/old.bin','sha256':sha(b'old'),'bytes':3}],'files':files}))
         cache=self.t/'cache'/ppa.COMMIT;entries=[]
@@ -68,6 +70,12 @@ class ProfileAssetTests(unittest.TestCase):
             self.assertEqual(dump.read_bytes(),data)
             ea=subprocess.run(['debugfs','-R','ea_list '+path,str(out/'compat.ext4')],capture_output=True,text=True).stdout
             self.assertIn(ppa.FIRMWARE_LABEL,ea)
+        # Every profile gets the SetupWizard skip (script + service started at boot_completed).
+        dump=self.t/'dump';subprocess.run(['debugfs','-R','dump /init.gbrunch.rc %s'%dump,str(out/'compat.ext4')],check=True,capture_output=True)
+        rc=dump.read_text();self.assertTrue(rc.startswith('on early-init\n'));self.assertIn('service gbrunch.skipsetup /system/bin/sh /oem/gbrunch-skip-setup.sh',rc)
+        self.assertIn('on property:sys.boot_completed=1\n    start gbrunch.skipsetup',rc)
+        subprocess.run(['debugfs','-R','dump /gbrunch-skip-setup.sh %s'%dump,str(out/'compat.ext4')],check=True,capture_output=True)
+        self.assertEqual(dump.read_bytes(),ppa.SKIP_SETUP_SCRIPT.read_bytes())
         cfg=(out/'native-grub.cfg').read_text()
         self.assertIn('"$board_product" = "8B63"',cfg);self.assertIn('"$board_product" = "8C4F"',cfg)
         self.assertIn('linux /EFI/GBRUNCH/kernel CMDLINE',cfg);self.assertNotIn('restricted to the tested HP',cfg)

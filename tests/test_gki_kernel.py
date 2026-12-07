@@ -155,7 +155,8 @@ class KernelProfileDerivationTests(unittest.TestCase):
         self.assertIn('    setprop sys.use_memfd true\n',early)  # no /dev/ashmem on a RUST=n kernel
         post=rc.split('on post-fs-data\n',1)[1]
         # wifi needs helper; gpu_drv needs helper too, which is listed once.
-        self.assertEqual([l.strip() for l in post.splitlines() if l.strip()],
+        # Only the post-fs-data block: the common SetupWizard-skip service follows it.
+        self.assertEqual([l.strip() for l in post.split('\nservice ',1)[0].splitlines() if l.strip()],
                          ['insmod /oem/modules/helper.ko','insmod /oem/modules/wifi.ko','insmod /oem/modules/gpu-drv.ko'])
         self.assertEqual(self.dump(out/'compat.ext4','/modules/wifi.ko'),b'wifi-module')
         self.assertIn('androidboot.gbrunch_kernel=gbrunch-sp7',m['cmdline'])
