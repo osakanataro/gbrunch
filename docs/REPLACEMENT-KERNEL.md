@@ -75,6 +75,20 @@ GPT, the logical partition extents in super (vendor_a at 6289358848) and a byte-
 changes apps, APEXes (including the DRAS audio HAL), the HWC and build properties, not init rc files, VINTF, the
 SELinux policy, fstab or kernel modules.
 
+16833189 (CL3B.260622.286.R2, 2026-12-03) keeps the GPT and vendor_a's offset, but vendor_a grows to 482152448
+bytes, so product_a, system_ext_a, system_dlkm_a and vendor_dlkm_a (9006219264) move (`tools/lp_extents.py IMAGE`
+prints the extents). Its kernel is rebuilt from ACK 0e2640c903c1 (6.18.21-android17-5-g0e2640c903c1-ab16560873)
+with the same KMI: all 4500 exported symbols common to both builds have the same CRC. Modules built for
+3938c8d97142 (the Dragonfly GKI modules, the Surface Pro 7 replacement kernel's) therefore load against it
+unchanged. A `RECOVERIES` entry records what a build changes: `kernel` (stock kernel sha256), `vendor_offset`,
+`vendor_dlkm_offset` and `modules` (sha256 of the stock first-stage GPU modules). `assemble_native_android.py`
+checks the stock kernel and modules against these, passes `gbrunch.vendor_offset=` to the tool VM and gives it a
+`payload/modules.json` for the build's vendor_dlkm. Profiles with a replacement kernel extract no stock modules.
+
+17068098 (CL3B.260622.301.R2, 2026-12-07; kernel ACK fd96145aca67, ab16943297, same KMI) moves vendor_a to
+6290407424 and vendor_dlkm_a to 9010413568. It is also accepted as made from 16833189 and Google's delta OTA
+(docs/OTA-TO-IMAGE.md).
+
 ## Build
 
 Prerequisites: the `tools/build_gki_modules.py` work tree (`WORK/source` = git checkout of the ACK commit,
@@ -122,3 +136,8 @@ Known open items before hardware: pin the derived `compat.ext4` hash (`compat_sh
 `dualboot_installer.COMPAT_HASHES`), DRAS audio XML, the zmm register path of the AVX-VNNI
 emulator (QEMU has no AVX-512; Ice Lake uses it), and i915 against Google's drm_hwcomposer (GBRUNCH already
 disables the colour pipeline and log gamma LUT properties that gbOS86 had to patch out of i915).
+From 16833189 on, vendor_boot's platform ramdisk is two archives back to back: an uncompressed early-microcode
+cpio, then the lz4 ramdisk. `inspect_recovery.decompress` unpacks every archive in turn; returning the fragment
+as-is (the earlier behaviour) put lz4 bytes inside the gzip initrd, the kernel found no `/init` and a Dragonfly
+stopped at the GRUB message. 16693588 and older give byte-identical initrds. Status on hardware: the first
+17068098 Dragonfly image hung this way; the fixed images are built but not yet booted.

@@ -610,6 +610,13 @@ def add_oem_firmware(image,entries):
 # Patch for the tool VM's payload/native_vendor_in_vm.py (V7 initrd version): add profile files from
 # /payload/extra-vendor.json to the vendor overlay, taking metadata from an existing template path.
 VM_PATCHES=[
+ # The vendor_a offset differs between recovery builds (16833189's vendor grew); assemble_native_android.py passes
+ # the build's offset (assemble_external_lab.RECOVERIES 'vendor_offset', tools/lp_extents.py) on the VM command line.
+ ("""OFFSET=6289358848  # Pinned Ruby 16452207 vendor_a extent.
+""","""OFFSET=6289358848  # Ruby 16452207/16693588 vendor_a extent; gbrunch.vendor_offset= overrides it.
+for _arg in pathlib.Path('/proc/cmdline').read_text().split():
+    if _arg.startswith('gbrunch.vendor_offset='):OFFSET=int(_arg.split('=',1)[1])
+"""),
  ("""RULES += GRAPHICS_RULES
 ""","""RULES += GRAPHICS_RULES
 # Profile rules (prepare_profile_assets.py 'policy_rules'): the same source,target,class,perms quadruples.

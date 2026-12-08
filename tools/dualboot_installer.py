@@ -177,7 +177,8 @@ def prepare_payloads(plan,log,assets):
  with open(source,'rb') as f,open(fat,'wb') as o:f.seek(efi['source_offset']);o.write(f.read(efi['source_bytes']))
  if not plan['fixture']:
   kernel=subprocess.check_output(['mcopy','-i',str(fat),'::/EFI/GBRUNCH/kernel','-'],stderr=subprocess.DEVNULL)
-  require(hashlib.sha256(kernel).hexdigest()=='7816c5d5b3500093e597b7362ecab103d5a32141b100d3eb7a8b33221fce7f41','Source does not contain the tested Google kernel')
+  # Ruby 16693588 (and 16452207) / 16833189 / 17068098 stock kernels (assemble_external_lab.RECOVERIES 'kernel').
+  require(hashlib.sha256(kernel).hexdigest() in ('7816c5d5b3500093e597b7362ecab103d5a32141b100d3eb7a8b33221fce7f41','9a7bb131fdf0eb35334a8e17f5b8fa76cad10d6febcad528175f258ebfa67e71','871aeb70510824a637ba1f0ea53f5948508d5a4ea9b83f81dbb0487b1c0a3da8'),'Source does not contain a tested Google kernel')
  cfg=subprocess.check_output(['mcopy','-i',str(fat),'::/EFI/GBRUNCH/grub.cfg','-'],stderr=None).decode()
  matches=re.findall(r'^\s*linux\s+/EFI/GBRUNCH/kernel\s+(.+)$',cfg,re.M);require(len(matches)==1,'Source EFI must have one known Android kernel command line')
  cmd=matches[0];require('androidboot.init_rc=/oem/init.gbrunch.rc' in cmd,'Not a GBRUNCH boot configuration')

@@ -57,11 +57,32 @@ def liblp(f,base):
         slots.append(dict(slot=slot,version=list(struct.unpack_from('<HH',m,4)),header_bytes=hs,flags=u32(m,128) if hs>=132 else None,partitions=parts,groups=groups,block_devices=devices))
     return dict(metadata_max_size=sz,metadata_slot_count=count,logical_block_size=bs,slots=slots)
 
+def cpio_end(b,pos):
+    """End offset of the newc archive starting at pos (just past its TRAILER!!! entry)."""
+    while True:
+        if b[pos:pos+6] not in (b'070701',b'070702'):raise ValueError('bad cpio entry at %d'%pos)
+        size,nlen=int(b[pos+54:pos+62],16),int(b[pos+94:pos+102],16)
+        name=b[pos+110:pos+110+nlen-1];pos=align(align(pos+110+nlen,4)+size,4)
+        if name==b'TRAILER!!!':return pos
+
 def decompress(b):
-    if b.startswith(b'\x1f\x8b'):return gzip.decompress(b)
-    if b[:4] in (bytes.fromhex('02214c18'),bytes.fromhex('04224d18')):return subprocess.check_output(['lz4','-d','-c'],input=b)
-    if b.startswith(b'070701'):return b
-    raise ValueError('Unknown ramdisk compression '+b[:16].hex())
+    """One flat cpio from a ramdisk. A ramdisk may be several archives back to back, plain or compressed:
+    Ruby 17068098's vendor_boot platform fragment is an uncompressed early-microcode cpio followed by an
+    lz4 cpio. Returning such a fragment as-is puts lz4 bytes inside our gzip initrd, which the kernel
+    cannot unpack (no /init, boot hangs)."""
+    out=[];pos=0
+    while pos<len(b):
+        if b[pos]==0:
+            z=pos
+            while pos<len(b) and b[pos]==0:pos+=1
+            out.append(b[z:pos]);continue
+        if b[pos:pos+6] in (b'070701',b'070702'):end=cpio_end(b,pos);out.append(b[pos:end]);pos=end;continue
+        if b[pos:pos+2]==b'\x1f\x8b':out.append(decompress(gzip.decompress(b[pos:])));break
+        if b[pos:pos+4] in (bytes.fromhex('02214c18'),bytes.fromhex('04224d18')):
+            out.append(decompress(subprocess.check_output(['lz4','-d','-c'],input=b[pos:])));break
+        raise ValueError('Unknown ramdisk compression at %d: %s'%(pos,b[pos:pos+16].hex()))
+    if not any(x.strip(b'\0') for x in out):raise ValueError('empty ramdisk')
+    return b''.join(out)
 
 def extract_cpio(b,out):
     """Extract only regular files; inventory records symlinks/ownership without privileged writes."""

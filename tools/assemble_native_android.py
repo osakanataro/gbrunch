@@ -40,14 +40,14 @@ def original_boot_parts(blobs):
 def recovery(a):
     """Return (raw path, recovery record). --download and an unknown cache use --build (default: newest);
     a given --recovery-zip/--recovery-raw may be any known build and is identified by its hash."""
-    want=next((r for r in RECOVERIES if r['build']==a.build),None)
+    want=next((r for r in RECOVERIES if r['build']==a.build and not r.get('derived')),None)
     if not want:raise ValueError('unknown recovery build %s (known: %s)'%(a.build,', '.join(r['build'] for r in RECOVERIES)))
     if a.recovery_raw:
         base=a.recovery_raw.resolve()
     else:
         if a.recovery_zip:
             z=a.recovery_zip.resolve();zh=sha(z)
-            want=next((r for r in RECOVERIES if r['zip']==zh),None)
+            want=next((r for r in RECOVERIES if r.get('zip')==zh),None)
             if not want:raise ValueError('Official ZIP hash mismatch (not a known Ruby recovery: %s)'%zh)
         else:
             z=a.cache/('ruby-%s-recovery.zip'%want['build'])
@@ -93,6 +93,10 @@ def main():
     for n,h in manifest['files'].items():
         if sha(assets/n)!=h:raise ValueError('Asset hash mismatch: '+n)
     a.cache.mkdir(parents=True,exist_ok=True);base,rec=recovery(a)
+    # Per-build stock kernel and first-stage modules (assemble_external_lab.RECOVERIES); the asset
+    # manifest pins the 16693588 values.
+    google_kernel=rec.get('kernel',manifest['google_kernel_sha256'])
+    stock_modules={v['file']:rec.get('modules',{}).get(v['file'],v['sha256']) for v in manifest['modules']}
     with base.open('rb') as f:
         parts=gpt(f);by={v['name']:v for v in parts};f.seek(0);mbr=bytearray(f.read(512));header=bytearray(f.read(512))
         tlba,count,esz=struct.unpack_from('<QII',header,72);f.seek(tlba*512);table=bytearray(f.read(count*esz))
@@ -107,6 +111,11 @@ def main():
         run('mcopy','-i',fat,marker,'::/')
         print('Deriving vendor and matching modules in isolated Linux build VM...',flush=True)
         tool_initrd=assets/'tool-initrd.gz'
+        member=b''
+        if 'modules' in rec and not manifest.get('replacement_kernel'):
+            # This build's vendor_dlkm holds the stock GPU modules elsewhere and with other bytes.
+            rows=[{'file':v['file'],'offset':rec['vendor_dlkm_offset'],'path':'/lib/modules/'+v['file'],'sha256':stock_modules[v['file']]} for v in manifest['modules']]
+            member+=entry('payload/modules.json',(json.dumps(rows,indent=1)+'\n').encode(),stat.S_IFREG|0o644,959000)
         local=manifest.get('local_files',[])
         if local:
             # Non-redistributable files go only into this local build: append them to a private copy of the initrd.
@@ -120,13 +129,14 @@ def main():
                 got.append(('payload/local/'+v['local'],b))
             if got:
                 dirs=sorted({'/'.join(('payload/local/'+v['local']).split('/')[:i]) for v in local for i in range(2,len(('payload/local/'+v['local']).split('/')))})
-                member=b''.join(entry(d,b'',stat.S_IFDIR|0o755,960000+i) for i,d in enumerate(dirs))
-                member+=b''.join(entry(n,b,stat.S_IFREG|0o644,961000+i) for i,(n,b) in enumerate(got))+entry('TRAILER!!!',b'',0,969999)
-                tool_initrd=w/'tool-initrd-local.gz';tool_initrd.write_bytes((assets/'tool-initrd.gz').read_bytes()+gzip.compress(member,mtime=0))
+                member+=b''.join(entry(d,b'',stat.S_IFDIR|0o755,960000+i) for i,d in enumerate(dirs))
+                member+=b''.join(entry(n,b,stat.S_IFREG|0o644,961000+i) for i,(n,b) in enumerate(got))
+        if member:
+            tool_initrd=w/'tool-initrd-local.gz';tool_initrd.write_bytes((assets/'tool-initrd.gz').read_bytes()+gzip.compress(member+entry('TRAILER!!!',b'',0,969999),mtime=0))
         vm=['qemu-system-x86_64','-machine','q35','-accel','tcg','-cpu','qemu64','-m','1024','-smp','2',
             '-vga','none','-display','none','-serial','stdio','-monitor','none','-net','none','-no-reboot',
             '-kernel',assets/'tool-linux-kernel','-initrd',tool_initrd,
-            '-append','rdinit=/init console=ttyS0,115200 loglevel=6 panic=0 gbrunch.toolvm=1',
+            '-append','rdinit=/init console=ttyS0,115200 loglevel=6 panic=0 gbrunch.toolvm=1 gbrunch.vendor_offset=%d'%rec.get('vendor_offset',6289358848),
             '-drive',f'if=none,id=work,format=raw,file={fat}','-device','virtio-blk-pci,drive=work',
             '-drive',f'if=none,id=recovery,format=raw,readonly=on,file={base}','-device','virtio-blk-pci,drive=recovery']
         with out.with_name(out.name+'.build-vm.log').open('wb') as log:run(*vm,stdout=log,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL,timeout=900)
@@ -136,7 +146,7 @@ def main():
         vendor=w/'vendor.erofs';run('mcopy','-i',fat,'::/vendor.erofs',vendor)
         assert sha(vendor)==result['vendor_sha256'] and vendor.stat().st_size==result['vendor_bytes']
         kernel,original_ramdisk=original_boot_parts(blobs)
-        assert hashlib.sha256(kernel).hexdigest()==manifest['google_kernel_sha256']
+        assert hashlib.sha256(kernel).hexdigest()==google_kernel,'stock kernel differs from recovery %s'%rec['build']
         # A hardware profile may replace Google's kernel with one built from the same ACK revision
         # (tools/build_profile_kernel.py). Its first-stage modules then come from the kit, not from the
         # recovery; Google's ramdisk, system and vendor stay as they are.
@@ -149,7 +159,7 @@ def main():
         for v in modules:
             if replacement:b=(assets/'modules'/v['file']).read_bytes()
             else:b=subprocess.check_output(['mcopy','-i',str(fat),'::/modules/'+v['file'],'-'])
-            assert hashlib.sha256(b).hexdigest()==v['sha256']
+            assert hashlib.sha256(b).hexdigest()==(v['sha256'] if replacement else stock_modules[v['file']])
             extra['lib/modules/'+v['file']]=(stat.S_IFREG|0o644,b)
             d=['/lib/modules/'+names[x.replace('-','_')] for x in v['depends']]
             deps.append('/lib/modules/'+v['file']+':'+((' '+' '.join(d)) if d else ''))
@@ -212,8 +222,8 @@ def main():
                 'system_preservation':'All original GPT records retained; EFI changed only in output; original super/system/vendor bytes untouched',
                 'vendor':result,'appended_partitions':appended,'cmdline':cmd,'format':a.format,
                 'kernel':({'source':'profile replacement kernel','release':replacement['release'],'sha256':replacement['sha256'],
-                           'google_kernel_sha256':manifest['google_kernel_sha256']} if replacement else
-                          {'source':'original Google kernel','sha256':manifest['google_kernel_sha256']}),
+                           'google_kernel_sha256':google_kernel} if replacement else
+                          {'source':'original Google kernel','sha256':google_kernel}),
                 'userdata_encryption':'disabled for this experiment','output_sha256':sha(out),'distribution':'local use only; do not upload this image'}
         out.with_name(out.name+'.manifest.json').write_text(json.dumps(report,indent=2)+'\n')
     print('Prepared local experimental image:',out,flush=True)

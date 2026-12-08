@@ -88,6 +88,7 @@ on post-fs-data
 '''
 VM_SCRIPT='''#!/usr/bin/env python3
 import hashlib,json,pathlib,tarfile
+OFFSET=6289358848  # Pinned Ruby 16452207 vendor_a extent.
 RULES=['init','sysfs','file','open']
 GRAPHICS_RULES=[]
 RULES += GRAPHICS_RULES
@@ -147,6 +148,7 @@ class KernelProfileDerivationTests(unittest.TestCase):
         self.assertEqual(json.loads(ppa.cpio_last(raw,'payload/extra-rules.json')),[['shell','hidraw_device','chr_file','open,read,write,ioctl']])
         vm=ppa.cpio_last(raw,'payload/native_vendor_in_vm.py').decode()
         self.assertIn("extra-rules.json",vm);self.assertIn('RULES+=list(rule)',vm)
+        self.assertIn('gbrunch.vendor_offset=',vm)  # per-recovery vendor_a extent (assemble_external_lab.RECOVERIES)
         self.assertEqual(json.loads((out/'profile-ktest.json').read_text())['policy_rules'],[['shell','hidraw_device','chr_file','open,read,write,ioctl']])
         rc=self.dump(out/'compat.ext4','/init.gbrunch.rc').decode()
         self.assertNotIn('/vendor/lib/modules',rc);self.assertNotIn('/system/lib/modules',rc)
