@@ -1,3 +1,54 @@
+# GBRUNCH改造版
+
+Googlebookのリカバリイメージを使って、IntelのXeグラフィック搭載パソコンに対してGooglebook OSをインストールするためのソフトウェア [gbrunch](https://github.com/danbyumagic/gbrunch) をベースに改造してます。
+
+bgrunchは、Chromebookのリカバリイメージを使って汎用パソコンに対してインストールする[brunch framework](https://github.com/sebanc/brunch)に着想を得て開発されているようです。
+
+[gbos-x86](https://github.com/linuxkid473/gbos-x86)という類例がありますが、こちらは提供されている状態を正とし、動かない場合に修正していく、という方針です。あちらはSELinuxを解除(enforcing→permissive)し、kernel SUを標準搭載、などを行っています。
+
+## 動作するハードウェアについて
+まずGooglebook純正状態は以下の制限がある
+* kernelで Intel第12世代以降に搭載されているCPU命令 AVX-VNNI と GFNI を利用
+* GPUは Intelの内蔵GPU Xe用ドライバのみ搭載
+* WiFiはIntel WiFiのAX201,AX211,BE200用のドライバのみで、Realtek/MediaTek/Qualcommのドライバはない
+* Googleのセキュリティチップ(GSC)を必要としている
+
+gbos-x86ではkernel周り含めて自前でコンパイルすることでIntel第6世代以降でも利用可能な状態としているが、反面セキュリティまわりがkernelSUプレインストールを始めとして緩すぎる状態となっている。
+
+本改造版では、所有している hp dragonfly G4とSurface Pro 7でブラウザ、電子書籍や動画を見たりすることが可能な状態となることを目的に開発を行っている。
+
+### 両機種共通の変更内容
+* GSC関連,OS更新,Firmware更新などを無効化
+* ユーザパーテーションの暗号化解除(アップデート失敗で起動できなくなった場合にデータ救出ができなくなるため)
+* システムログなどの保存機能追加
+* SELinuxは動作させたまま、gbrunch独自のルールを追加
+* OS初期起動時のSetupWizardを無効化(OTAアップデートが完了しないと使えるようにならない仕組みのため)
+
+### hp dragonfly G4で動作するために以下を実施
+* CPU / GPUに関しては純正 kernelで問題無く動作
+* カメラ用ドライバ作成
+* サウンド用acドライバ作成&設定パラメータ調整
+
+### Surface Pro 7で動かすために以下を実施
+* CPUにAVX-VNNIが存在しないため、AVX-VNNIが無いことをqemuで補って動作する自前のkernelを作成
+* GPU Surface Pro 7でも動作するよう i915用ドライバを作成
+* タッチ/ペン操作を行うため iptsドライバを作成
+* カメラ用ドライバ作成
+* サウンド用acドライバ作成&設定パラメータ調整
+
+なお、dragonfly G4について、省電力対応がいまいちだったので調査したところ、調達したNVMe SSDが省電力機能に対応していないサーバ向けのものだったためだった、ということがある。
+
+## 導入について
+
+まず、Ubuntu 26.04LTSがインストールされた環境を用意し、claude codeにこのレポジトリ読みこませて、128GB以上のUSBメモリでLive Googlebook OSを作成させるところから始めることをお勧めする。
+
+Live Googlebook OSで起動を行い、サウンドが鳴らなければ停止して、USBメモリ内のGBLOGパーテーションにあるログをclaudeに解析させて修正する、といったことを行っていくことになる。
+
+一通りデバイスが動作することを確認したら、本体内蔵ディスクに書き込むためのUSBメモリを作成して、書き込みを実行する。
+
+また、現状はGooglebook OSのアップデートに対応できていないため、リカバリイメージがアップデートされたら、新しいファイルを元にシステムパーテーションを再生成して、USB起動してから適用するといった手順が必要になっているので運用は面倒である。
+
+---
 # GBRUNCH
 
 GBRUNCH is an experimental project to run Googlebook OS on ordinary Intel UEFI laptops. It builds a local bootable image from an **official Lenovo Googlebook recovery**, preserving Google's original system partitions and adding a separate compatibility layer.
