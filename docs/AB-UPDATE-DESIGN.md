@@ -145,7 +145,12 @@ Surface Pro 7 is out of scope: it boots its own kernel, so a Google OTA cannot u
      - Before writing, it checks that the stored CRC is valid. After writing, it reads the bytes back.
      - The CRC code is written to stay correct under mksh's 32-bit signed arithmetic.
      - On success it records `gb_miscoff_<slot>=<stamp>`.
-- **Other commands** (also usable from Ubuntu Live): `build-slot a|b`, `init a|b`, `show`, `misc`.
+  6. **Last pass at shutdown.** SetupWizard reboots on its own as soon as its mandatory update is installed, and
+     "Restart now" can be pressed right away; either may beat the 10 s poll. `gbrunch.slotsync_now` (oneshot,
+     `shutdown critical`) starts on `sys.shutdown.requested`, which ShutdownThread sets first, and runs
+     `gbrunch-slotsync.sh sync-now`: one pass of jobs 2 and 3. A lock directory on GBBOOT (`.lock`, mkdir is atomic
+     on vfat) keeps it and the daemon from building a slot at the same time; the daemon clears a stale lock at start.
+- **Other commands** (also usable from Ubuntu Live): `build-slot a|b`, `init a|b`, `show`, `misc`, `sync-now`.
 
 ### 4. Enabling update_engine and postinstall
 
@@ -172,6 +177,7 @@ Surface Pro 7 is out of scope: it boots its own kernel, so a Google OTA cannot u
 | 2 | Fallback with a broken slot initrd: grubenv on the broken slot with 3 tries; `misc` set as update_engine leaves it. | Three panics, then GRUB prints "no tries left: falling back" and boots the good slot. slotsync records `gb_failed_a`, sets `gb_active` back, and marks a unbootable in `misc` (CRC valid). No SELinux denials. |
 
 | 3 | Real failed update: fresh R2, Settings applies the 121 MB delta; before the first boot of b, `slot_b/initrd` is broken. | Three panics, fallback to a (R2). slotsync records the failure and marks b unbootable in `misc`. Settings shows "Couldn't update / Installation problem / Try again". |
+| 5 | Stock SetupWizard on a fresh R2 install (`keep-setupwizard` on GBLOG). | The wizard finds the mandatory 121 MB update, installs it and reboots by itself. The shutdown pass (job 6) built `slot_b` and armed grubenv within 1 s of the shutdown request; the daemon had not seen the misc change yet. b boots 17068098, the wizard finishes, the merge completes, and slotsync sets `gb_gone_a=1`. |
 | 4 | "Try again" after phase 3, with `slot_b/initrd` restored. | update_engine applies the update again and activates b. slotsync logs "update_engine re-activated slot b … trying it again", builds b and arms grubenv. b boots 17068098, is marked successful, and the merge completes. |
 
 ## Lessons
@@ -181,6 +187,9 @@ Surface Pro 7 is out of scope: it boots its own kernel, so a Google OTA cannot u
 - **After the merge, the old slot is empty.** Virtual A/B reuses the old slot's space in super, so a merged update
   cannot be rolled back by switching slots. Pointing grubenv and `misc` at the old slot bootloops. Going back to an
   old build needs super and the slot's boot partitions rewritten. `gb_gone_X` now guards GRUB against this.
+- **SetupWizard needs no skip on A/B images.** Without update_engine the wizard cannot get past its mandatory
+  update, so `gbrunch-skip-setup.sh` marks the device set up. With update_engine it installs the update and
+  continues; `build_odm_experiment.py --ab` no longer starts `gbrunch.skipsetup`. Non-A/B images keep the skip.
 - **GBLOG's logger stops after about 5 minutes.** To debug postinstall, keep a filtered logcat running for the whole
   boot.
 

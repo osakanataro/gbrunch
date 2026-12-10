@@ -82,7 +82,14 @@ AB_RC=(
     'service gbrunch.slotsync /system/bin/sh /oem/boot/gbrunch-slotsync.sh daemon\n'
     '    user root\n    group root system\n    seclabel u:r:gbrunch_slotsync:s0\n'
     '    setenv GB_MNT /oem/gbboot\n    setenv GB_LOG /oem/gbboot/slotsync.log\n    disabled\n\n'
-    'on property:sys.boot_completed=1\n    start gbrunch.slotsync\n\n')
+    'on property:sys.boot_completed=1\n    start gbrunch.slotsync\n\n'
+    # SetupWizard / "Restart now" may reboot right after update_engine switches misc: build the new slot in the
+    # shutdown sequence too. ShutdownThread sets sys.shutdown.requested first; shutdown critical keeps init from
+    # killing the pass before the reboot.
+    'service gbrunch.slotsync_now /system/bin/sh /oem/boot/gbrunch-slotsync.sh sync-now\n'
+    '    user root\n    group root system\n    seclabel u:r:gbrunch_slotsync:s0\n'
+    '    setenv GB_MNT /oem/gbboot\n    setenv GB_LOG /oem/gbboot/slotsync.log\n    disabled\n    oneshot\n    shutdown critical\n\n'
+    'on property:sys.shutdown.requested=*\n    start gbrunch.slotsync_now\n\n')
 
 def ab_grub_cfg(s):
     """grub.cfg: new default entry boots the active slot from GBBOOT (falls back to the legacy EFI kernel)."""
@@ -322,6 +329,10 @@ def main():
             gblog='context=u:object_r:shell_data_file:s0\n'
             ppa.replace_oem_text(compat,'/init.gbrunch.rc',gblog,gblog+AB_RC_FS)
             ppa.replace_oem_text(compat,'/init.gbrunch.rc','service gbrunch.skipsetup ',AB_RC+'service gbrunch.skipsetup ')
+            # With update_engine the stock SetupWizard can apply its mandatory OTA (tested on the Dragonfly, R2 -> 17068098
+            # inside the wizard): keep the wizard instead of skipping it.
+            ppa.replace_oem_text(compat,'/init.gbrunch.rc','on property:sys.boot_completed=1\n    start gbrunch.skipsetup\n',
+                '# gbrunch.skipsetup is not started on A/B images: SetupWizard applies its mandatory update itself.\n')
             run('e2fsck','-fn',compat,stdout=subprocess.DEVNULL)
             grub=ab_grub_cfg(subprocess.check_output(['mcopy','-i',espimg,'::/EFI/GBRUNCH/grub.cfg','-']).decode())
             (w/'grub.cfg').write_text(grub)

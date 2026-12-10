@@ -15,6 +15,7 @@
 #   misc             print the boot control block of misc (AOSP libboot_control layout)
 #   daemon           Android service loop: keep the running slot's files current, follow misc (update_engine's
 #                    setActiveBootSlot, markBootSuccessful), and stop GRUB from retrying a slot it fell back from.
+#   sync-now         one pass of the misc follow-up, for the shutdown sequence (gbrunch.slotsync_now)
 #
 # Environment: GB_BLK (partition symlink dir; default /dev/block/by-name), GB_MNT (mounted GBBOOT; default
 # /mnt/gbboot, must already be mounted), GB_LOG (optional log file), GB_INITRD_SRC (daemon: gbrunch initrd part to
@@ -149,9 +150,71 @@ misc_mark_unbootable() {     # what a bootloader does when a slot runs out of tr
 	log "misc: slot $1 marked unbootable (update_engine sees the update as failed)"
 }
 
-daemon() {
+# One pass of jobs 2 and 3. Runs every 10 s from the daemon, and once more from gbrunch.slotsync_now when the
+# framework starts a shutdown or reboot: SetupWizard and "Restart now" can reboot within a second of update_engine
+# switching misc, before the next poll would build the new slot.
+follow_misc() {
+	if misc_ok; then
+		if [ "$(misc_success "$CUR")" = 1 ] && [ "$(env_get "gb_ok_$CUR")" != 1 ]; then
+			o=$(other "$CUR")
+			if [ "$(env_get "gb_ok_$o")" = 1 ] && [ -n "$(env_get "gb_stamp_$o")" ]; then
+				# First good boot of an update from slot $o: update_engine now merges the snapshots, after which
+				# slot $o's dynamic partitions are gone (Virtual A/B). GRUB must not offer $o again until an
+				# update rebuilds it.
+				env_set "gb_ok_$CUR=1" "gb_tries_$CUR=0" "gb_ok_$o=0" "gb_tries_$o=0" "gb_gone_$o=1"
+				log "slot $CUR marked successful (misc); slot $o has no system after the merge"
+			else
+				env_set "gb_ok_$CUR=1" "gb_tries_$CUR=0"; log "slot $CUR marked successful (misc)"
+			fi
+		fi
+		want=$(misc_active)
+		if [ "$want" != "$CUR" ] && [ "$want" != "$(env_get gb_active)" ]; then
+			stamp=$(vb_digest "$BLK/vbmeta_$want" | cut -c1-16)
+			if [ "$stamp" = "$(env_get "gb_failed_$want")" ] && [ "$stamp" = "$(env_get "gb_miscoff_$want")" ]; then
+				# This build failed and slotsync marked it unbootable in misc; update_engine made it active again,
+				# so the update was applied again. A real bootloader would try it again too.
+				env_set "gb_failed_$want=" "gb_miscoff_$want="
+				log "misc: update_engine re-activated slot $want (build $stamp failed before); trying it again"
+			fi
+			if [ "$stamp" = "$(env_get "gb_failed_$want")" ]; then
+				: # this build of $want already failed once and misc was not reset by us; leave GRUB on $CUR
+			else
+				log "misc: slot $want became active (update_engine); building it"
+				if (build_slot "$want"); then
+					env_set "gb_active=$want" "gb_tries_$want=3" "gb_ok_$want=0" "gb_gone_$want="
+					log "grubenv: next boot tries slot $want (3 tries, falls back to $CUR)"
+				else
+					log "building slot $want failed; GRUB stays on $CUR"; return 1
+				fi
+			fi
+		elif [ "$want" = "$CUR" ] && [ "$(env_get gb_active)" != "$CUR" ]; then
+			env_set "gb_active=$CUR"; log "misc: active slot back to $CUR"
+		fi
+	fi
+}
+
+# Serialise the daemon and the shutdown pass (both may build a slot). mkdir is atomic on vfat. The daemon clears a
+# stale lock at start, when no other instance can run.
+with_lock() {
+	i=0
+	until mkdir "$MNT/.lock" 2>/dev/null; do
+		i=$((i + 1)); [ "$i" -lt 60 ] || { log "lock busy for 30 s; skipping this pass"; return 0; }
+		sleep 0.5
+	done
+	trap 'rmdir "$MNT/.lock" 2>/dev/null' EXIT   # die() exits with the lock held
+	"$@"; r=$?
+	rmdir "$MNT/.lock"; trap - EXIT
+	return $r
+}
+
+running_slot() {
 	CUR=$(sed -n 's/.*androidboot.slot_suffix=_\([ab]\).*/\1/p' /proc/cmdline)
 	[ -n "$CUR" ] || die "no androidboot.slot_suffix on the kernel command line"
+}
+
+daemon() {
+	running_slot
+	rmdir "$MNT/.lock" 2>/dev/null || true
 	log "daemon start: running slot $CUR, grubenv active $(env_get gb_active), misc $(misc_ok && echo ok || echo invalid)"
 	src=${GB_INITRD_SRC:-/oem/boot/gbrunch-initrd.lz4}
 	rebuild=0
@@ -184,43 +247,7 @@ daemon() {
 		fi
 	fi
 	while :; do
-		if misc_ok; then
-			if [ "$(misc_success "$CUR")" = 1 ] && [ "$(env_get "gb_ok_$CUR")" != 1 ]; then
-				o=$(other "$CUR")
-				if [ "$(env_get "gb_ok_$o")" = 1 ] && [ -n "$(env_get "gb_stamp_$o")" ]; then
-					# First good boot of an update from slot $o: update_engine now merges the snapshots, after which
-					# slot $o's dynamic partitions are gone (Virtual A/B). GRUB must not offer $o again until an
-					# update rebuilds it.
-					env_set "gb_ok_$CUR=1" "gb_tries_$CUR=0" "gb_ok_$o=0" "gb_tries_$o=0" "gb_gone_$o=1"
-					log "slot $CUR marked successful (misc); slot $o has no system after the merge"
-				else
-					env_set "gb_ok_$CUR=1" "gb_tries_$CUR=0"; log "slot $CUR marked successful (misc)"
-				fi
-			fi
-			want=$(misc_active)
-			if [ "$want" != "$CUR" ] && [ "$want" != "$(env_get gb_active)" ]; then
-				stamp=$(vb_digest "$BLK/vbmeta_$want" | cut -c1-16)
-				if [ "$stamp" = "$(env_get "gb_failed_$want")" ] && [ "$stamp" = "$(env_get "gb_miscoff_$want")" ]; then
-					# This build failed and slotsync marked it unbootable in misc; update_engine made it active again,
-					# so the update was applied again. A real bootloader would try it again too.
-					env_set "gb_failed_$want=" "gb_miscoff_$want="
-					log "misc: update_engine re-activated slot $want (build $stamp failed before); trying it again"
-				fi
-				if [ "$stamp" = "$(env_get "gb_failed_$want")" ]; then
-					: # this build of $want already failed once and misc was not reset by us; leave GRUB on $CUR
-				else
-					log "misc: slot $want became active (update_engine); building it"
-					if (build_slot "$want"); then
-						env_set "gb_active=$want" "gb_tries_$want=3" "gb_ok_$want=0" "gb_gone_$want="
-						log "grubenv: next boot tries slot $want (3 tries, falls back to $CUR)"
-					else
-						log "building slot $want failed; GRUB stays on $CUR"; sleep 300
-					fi
-				fi
-			elif [ "$want" = "$CUR" ] && [ "$(env_get gb_active)" != "$CUR" ]; then
-				env_set "gb_active=$CUR"; log "misc: active slot back to $CUR"
-			fi
-		fi
+		with_lock follow_misc || sleep 300
 		sleep 10
 	done
 }
@@ -235,5 +262,6 @@ init) case "${2:-}" in
 show) if [ -f "$ENV" ]; then grep -v '^#' "$ENV"; else echo "(no grubenv)"; fi ;;
 misc) if misc_ok; then for i in 0 1; do echo "slot $i: priority tries successful = $(misc_slot $i)"; done; else echo "misc: no BCAB block"; fi ;;
 daemon) daemon ;;
+sync-now) running_slot; log "shutdown requested: checking misc"; with_lock follow_misc ;;
 *) die "usage: build-slot a|b | init a|b | show | misc | daemon" ;;
 esac
