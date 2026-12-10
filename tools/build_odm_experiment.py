@@ -99,6 +99,8 @@ def ab_grub_cfg(s):
 '   if [ "$t" = 3 ]; then set n=2; fi\n   if [ "$t" = 2 ]; then set n=1; fi\n   if [ "$t" = 1 ]; then set n=0; fi\n'
 '   if [ "$n" = x ]; then\n    echo "slot $s has no tries left: falling back"\n    if [ "$s" = a ]; then set s=b; else set s=a; fi\n'
 '   else\n    eval "set gb_tries_$s=$n"\n    save_env -f ($gbboot)/grubenv gb_tries_a gb_tries_b\n    echo "slot $s: new build, $n tries left after this one"\n   fi\n  fi\n fi\n'
+' eval "set gone=\\$gb_gone_$s"\n'
+' if [ "$gone" = 1 ]; then echo "slot $s has no system since the last update merged: booting the other slot"; if [ "$s" = a ]; then set s=b; else set s=a; fi; set manual=0; fi\n'
 ' if [ ! -f ($gbboot)/slot_$s/kernel ]; then echo "GBBOOT has no files for slot $s: legacy boot"; gbrunch_boot; return; fi\n'
 ' eval "set u=\\$gb_uuid_$s"\n eval "set vs=\\$gb_vbsize_$s"\n eval "set vd=\\$gb_digest_$s"\n'
 ' echo "Booting slot $s from GBBOOT (manual=$manual)"\n'

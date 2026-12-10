@@ -173,7 +173,11 @@ daemon() {
 			log "fallback detected: slot $act (stamp $(env_get "gb_stamp_$act")) failed, running $CUR"
 			if misc_ok; then
 				set -- $(misc_slot "$([ "$act" = a ] && echo 0 || echo 1)")
-				if [ "$1" != 0 ] || [ "$3" != 0 ]; then misc_mark_unbootable "$act" || true; fi
+				if [ "$1" != 0 ] || [ "$3" != 0 ]; then
+					# Remember that misc no longer offers this build: a later activation of it can only come from
+					# update_engine applying the update again (Settings "Try again"), which re-arms it below.
+					if misc_mark_unbootable "$act"; then env_set "gb_miscoff_$act=$(env_get "gb_stamp_$act")"; fi
+				fi
 			fi
 		else
 			env_set "gb_active=$CUR"; log "grubenv active slot set to running slot $CUR"
@@ -182,17 +186,32 @@ daemon() {
 	while :; do
 		if misc_ok; then
 			if [ "$(misc_success "$CUR")" = 1 ] && [ "$(env_get "gb_ok_$CUR")" != 1 ]; then
-				env_set "gb_ok_$CUR=1" "gb_tries_$CUR=0"; log "slot $CUR marked successful (misc)"
+				o=$(other "$CUR")
+				if [ "$(env_get "gb_ok_$o")" = 1 ] && [ -n "$(env_get "gb_stamp_$o")" ]; then
+					# First good boot of an update from slot $o: update_engine now merges the snapshots, after which
+					# slot $o's dynamic partitions are gone (Virtual A/B). GRUB must not offer $o again until an
+					# update rebuilds it.
+					env_set "gb_ok_$CUR=1" "gb_tries_$CUR=0" "gb_ok_$o=0" "gb_tries_$o=0" "gb_gone_$o=1"
+					log "slot $CUR marked successful (misc); slot $o has no system after the merge"
+				else
+					env_set "gb_ok_$CUR=1" "gb_tries_$CUR=0"; log "slot $CUR marked successful (misc)"
+				fi
 			fi
 			want=$(misc_active)
 			if [ "$want" != "$CUR" ] && [ "$want" != "$(env_get gb_active)" ]; then
 				stamp=$(vb_digest "$BLK/vbmeta_$want" | cut -c1-16)
+				if [ "$stamp" = "$(env_get "gb_failed_$want")" ] && [ "$stamp" = "$(env_get "gb_miscoff_$want")" ]; then
+					# This build failed and slotsync marked it unbootable in misc; update_engine made it active again,
+					# so the update was applied again. A real bootloader would try it again too.
+					env_set "gb_failed_$want=" "gb_miscoff_$want="
+					log "misc: update_engine re-activated slot $want (build $stamp failed before); trying it again"
+				fi
 				if [ "$stamp" = "$(env_get "gb_failed_$want")" ]; then
-					: # this build of $want already failed once; leave GRUB on $CUR
+					: # this build of $want already failed once and misc was not reset by us; leave GRUB on $CUR
 				else
 					log "misc: slot $want became active (update_engine); building it"
 					if (build_slot "$want"); then
-						env_set "gb_active=$want" "gb_tries_$want=3" "gb_ok_$want=0"
+						env_set "gb_active=$want" "gb_tries_$want=3" "gb_ok_$want=0" "gb_gone_$want="
 						log "grubenv: next boot tries slot $want (3 tries, falls back to $CUR)"
 					else
 						log "building slot $want failed; GRUB stays on $CUR"; sleep 300
