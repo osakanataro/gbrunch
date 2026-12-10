@@ -17,7 +17,7 @@ an OTA. This tool makes a variant where
 Input: an image from assemble_native_android.py and the profile assets it was built from. The output
 contains Google bytes: local use only, never upload.
 """
-import argparse,gzip,hashlib,io,json,pathlib,re,shutil,stat,struct,subprocess,sys,tarfile,tempfile
+import argparse,gzip,hashlib,io,json,os,pathlib,re,shutil,stat,struct,subprocess,sys,tarfile,tempfile
 T=pathlib.Path(__file__).resolve().parent
 sys.path.insert(0,str(T))
 import prepare_profile_assets as ppa,lp_extents
@@ -148,6 +148,43 @@ echo "== done"
 
 def run(*a,**k):return subprocess.run([str(x) for x in a],check=True,**k)
 def sha(p):return hashlib.file_digest(open(p,'rb'),'sha256').hexdigest()
+
+GBBOOT_GUID='4ab7c004-7400-4bab-b412-43cbd52b9fb1'   # next to dualboot_installer.SOURCE_GUIDS
+BASIC_DATA='EBD0A0A2-B9E5-4433-87C0-68B6B72699C7'
+ODM_BYTES=64*1024*1024
+def make_gbboot(out,w,parts,odm_bytes):
+    """Split GBVENDOR into GBVENDOR (64 MiB, the ODM EROFS) and GBBOOT (vfat, the rest), and fill GBBOOT with slot a
+    built by gbrunch-slotsync.sh itself from the image's boot_a, vendor_boot_a, init_boot_a and vbmeta_a."""
+    assert odm_bytes<=ODM_BYTES,'odm image larger than the 64 MiB GBVENDOR of A/B images'
+    pt=json.loads(subprocess.check_output(['sfdisk','-J',str(out)]))['partitiontable']
+    assert pt.get('sectorsize',512)==512
+    used={int(re.search(r'(\d+)$',x['node']).group(1)) for x in pt['partitions']}
+    v=next(x for x in pt['partitions'] if x.get('name')=='GBVENDOR');vn=int(re.search(r'(\d+)$',v['node']).group(1))
+    assert not any(x.get('name')=='GBBOOT' for x in pt['partitions'])
+    vs=v['start'];vsec=ODM_BYTES//512;end=vs+v['size']-1;bn=min(set(range(1,129))-used)
+    run('sgdisk','-d',str(vn),'-n','%d:%d:%d'%(vn,vs,vs+vsec-1),'-t','%d:%s'%(vn,v['type']),'-u','%d:%s'%(vn,v['uuid']),
+        '-c','%d:GBVENDOR'%vn,'-n','%d:%d:%d'%(bn,vs+vsec,end),'-t','%d:%s'%(bn,BASIC_DATA),'-u','%d:%s'%(bn,GBBOOT_GUID),
+        '-c','%d:GBBOOT'%bn,out,stdout=subprocess.DEVNULL)
+    np=gpt(out);assert np['GBVENDOR']['bytes']==ODM_BYTES and np['GBBOOT']['offset']==np['GBVENDOR']['offset']+ODM_BYTES
+    # slotsync on the host: partition files in a GB_BLK directory, the image itself as GB_DISK for the GPT.
+    blk=w/'blk';mnt=w/'gbboot';blk.mkdir();mnt.mkdir()
+    with open(out,'rb') as f:
+        for n in ['boot_a','vendor_boot_a','init_boot_a','vbmeta_a']:
+            f.seek(np[n]['offset']);(blk/n).write_bytes(f.read(np[n]['bytes']))
+    shutil.copyfile(w/'gbrunch-initrd.lz4',mnt/'gbrunch-initrd.lz4')
+    env=dict(os.environ,GB_BLK=str(blk),GB_MNT=str(mnt),GB_DISK=str(out),LC_ALL='C')
+    sh=T.parent/'profiles/common/oem/boot/gbrunch-slotsync.sh'
+    for cmd in (['build-slot','a'],['init','a']):run('sh',sh,*cmd,env=env,stdout=subprocess.DEVNULL)
+    shutil.rmtree(blk)
+    fat=w/'gbboot.vfat'
+    run('mkfs.fat','-C','-F','32','-n','GBBOOT','--invariant',fat,str(np['GBBOOT']['bytes']//1024),stdout=subprocess.DEVNULL)
+    run('mcopy','-s','-i',fat,*sorted(mnt.iterdir()),'::/')
+    assert fat.stat().st_size==np['GBBOOT']['bytes']
+    with open(out,'r+b') as o,open(fat,'rb') as s:o.seek(np['GBBOOT']['offset']);shutil.copyfileobj(s,o,16<<20)
+    env_txt=(mnt/'grubenv').read_text()
+    return {'gbvendor_bytes':ODM_BYTES,'gbboot_bytes':np['GBBOOT']['bytes'],'gbboot_partition':bn,
+            'slot_a_stamp':re.search(r'^gb_stamp_a=(\w+)$',env_txt,re.M).group(1),
+            'slot_a_initrd_sha256':sha(mnt/'slot_a/initrd'),'slot_a_kernel_sha256':sha(mnt/'slot_a/kernel')}
 
 def gpt(path):
     with open(path,'rb') as f:
@@ -348,6 +385,7 @@ def main():
             with open(out,'r+b') as o,open(f,'rb') as s:
                 o.seek(off);b=s.read();o.write(b+bytes(size-len(b)) if f==odm else b)
         assert subprocess.check_output(['mcopy','-i',outesp,'::/EFI/GBRUNCH/initrd.gz','-'])==initrd.read_bytes()
+        if a.ab:report['gbboot']=make_gbboot(out,w,parts,odm.stat().st_size)
     report['output_sha256']=sha(out);report['distribution']='local use only; contains Google bytes; do not upload'
     out.with_name(out.name+'.manifest.json').write_text(json.dumps(report,indent=2)+'\n')
     print(json.dumps({k:v for k,v in report.items() if k!='fstab'},indent=2))

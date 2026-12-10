@@ -15,9 +15,10 @@
 #   misc             print the boot control block of misc (AOSP libboot_control layout)
 #   daemon           Android service loop: keep the running slot's files current, follow misc (update_engine's
 #                    setActiveBootSlot, markBootSuccessful), and stop GRUB from retrying a slot it fell back from.
+#   misc-activate X  (from Live) make slot X active and successful in misc, the other slot unbootable
 #   sync-now         one pass of the misc follow-up, for the shutdown sequence (gbrunch.slotsync_now)
 #
-# Environment: GB_BLK (partition symlink dir; default /dev/block/by-name), GB_MNT (mounted GBBOOT; default
+# Environment: GB_DISK (whole disk or image file holding the GPT; default: the disk of $GB_BLK/misc), GB_BLK (partition symlink dir; default /dev/block/by-name), GB_MNT (mounted GBBOOT; default
 # /mnt/gbboot, must already be mounted), GB_LOG (optional log file), GB_INITRD_SRC (daemon: gbrunch initrd part to
 # keep on GBBOOT; default /oem/boot/gbrunch-initrd.lz4).
 set -eu
@@ -36,7 +37,7 @@ range() { tail -c +"$(($2 + 1))" "$1" | head -c "$3"; }        # dev offset size
 LZ4MAGIC=$(printf '\002!L\030' | od -An -c | tr -d ' \n')
 
 # Whole disk holding the partitions (by-name/misc -> /dev/block/nvme0n1p24 -> /dev/block/nvme0n1).
-disk() { readlink -f "$BLK/misc" | sed -E 's/p?[0-9]+$//'; }
+disk() { if [ -n "${GB_DISK:-}" ]; then echo "$GB_DISK"; else readlink -f "$BLK/misc" | sed -E 's/p?[0-9]+$//'; fi; }
 # Unique GUID of the GPT entry named $1 (UTF-16 name compared as ASCII).
 part_uuid() {
 	d=$(disk); elba=$(u32 "$d" $((512 + 72))); cnt=$(u32 "$d" $((512 + 80))); esz=$(u32 "$d" $((512 + 84)))
@@ -257,9 +258,23 @@ case "${1:-}" in
 build-slot) case "${2:-}" in a | b) build_slot "$2" ;; *) die "usage: build-slot a|b" ;; esac ;;
 init) case "${2:-}" in
 	a | b) o=$(other "$2")
-		env_set "gb_active=$2" "gb_ok_$2=1" "gb_tries_$2=0" "gb_ok_$o=0" "gb_tries_$o=0"; log "grubenv: slot $2 active" ;;
+		env_set "gb_active=$2" "gb_ok_$2=1" "gb_tries_$2=0" "gb_ok_$o=0" "gb_tries_$o=0" \
+			"gb_gone_$2=" "gb_failed_$2=" "gb_miscoff_$2=" "gb_failed_$o=" "gb_miscoff_$o="
+		log "grubenv: slot $2 active" ;;
 	*) die "usage: init a|b" ;; esac ;;
 show) if [ -f "$ENV" ]; then grep -v '^#' "$ENV"; else echo "(no grubenv)"; fi ;;
+misc-activate) case "${2:-}" in
+	# After writing a build to slot X from Live (apply-image-update.sh --system): X active and successful, the other
+	# slot unbootable (its system may be gone after a Virtual A/B merge).
+	a | b) if misc_ok; then
+			n=$([ "$2" = a ] && echo 0 || echo 1)
+			misc_put "$MISC_OFF" $(printf '_%s' "$2" | od -An -tu1) 0 0
+			misc_put $((MISC_OFF + 12 + 2 * n)) $((15 | 128)); misc_put $((MISC_OFF + 12 + 2 * (1 - n))) 0
+			misc_put $((MISC_OFF + 28)) $(misc_crc); sync
+			[ "$(misc_slot "$n")" = "15 0 1" ] && [ "$(misc_slot $((1 - n)))" = "0 0 0" ] || die "misc read-back mismatch"
+			log "misc: slot $2 active and successful, slot $(other "$2") unbootable"
+		else log "misc: no BCAB block yet (the boot control HAL creates it on first boot, slot a)"; fi ;;
+	*) die "usage: misc-activate a|b" ;; esac ;;
 misc) if misc_ok; then for i in 0 1; do echo "slot $i: priority tries successful = $(misc_slot $i)"; done; else echo "misc: no BCAB block"; fi ;;
 daemon) daemon ;;
 sync-now) running_slot; log "shutdown requested: checking misc"; with_lock follow_misc ;;

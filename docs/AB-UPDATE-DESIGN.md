@@ -66,12 +66,19 @@ Surface Pro 7 is out of scope: it boots its own kernel, so a Google OTA cannot u
     fails on the padding. The Dragonfly panicked this way on the first try.
 - **EFI-SYSTEM** keeps GRUB, `grub.cfg`, and the legacy kernel and initrd. GRUB boots the legacy pair when GBBOOT
   or a slot's files are missing.
-- **Migration: not automated yet.** The Dragonfly was split by hand from Ubuntu Live:
-  1. Shrink p32 (GBVENDOR) to 64 MiB and add GBBOOT after it. No data moves.
-  2. `mkfs.vfat -n GBBOOT`.
-  3. Run `gbrunch-slotsync.sh build-slot a` and `init a` from Live. The script runs under coreutils as well.
-
-  `assemble_native_android.py` and the dual-boot installer still create the old 450 MiB GBVENDOR.
+- **Images:** `build_odm_experiment.py --ab` splits the image's GBVENDOR (64 MiB GBVENDOR, the rest GBBOOT, partition
+  GUID `4ab7c004-…`, basic-data type) and fills GBBOOT with slot a. It runs `gbrunch-slotsync.sh build-slot a` and
+  `init a` on the host, with the image's partitions copied to a `GB_BLK` directory and `GB_DISK` set to the image
+  file for the GPT. A freshly written disk boots from GBBOOT on the first boot.
+- **Existing disks:** `tools/usb/apply-image-update.sh` with an A/B image:
+  - If the disk has no GBBOOT, it splits the disk's GBVENDOR like the image (no data moves) and formats GBBOOT.
+    The disk's GBVENDOR must be exactly the image's GBVENDOR + GBBOOT.
+  - It never copies GBBOOT from the image. After writing, it runs the new GBRUNCH's `gbrunch-slotsync.sh` from Live
+    against the disk: it copies the new `gbrunch-initrd.lz4` to GBBOOT and rebuilds the slot that grubenv names
+    (slot a and a fresh grubenv on a new GBBOOT). With `--system` it rebuilds slot a, runs `init a`, and
+    `misc-activate a` (slot a active and successful, slot b unbootable).
+  - A disk with GBBOOT and an image without it is refused.
+- **Not covered:** `dualboot_installer.py` does not know GBBOOT yet.
 
 ### 2. GRUB chooses the slot
 
@@ -150,7 +157,7 @@ Surface Pro 7 is out of scope: it boots its own kernel, so a Google OTA cannot u
      `shutdown critical`) starts on `sys.shutdown.requested`, which ShutdownThread sets first, and runs
      `gbrunch-slotsync.sh sync-now`: one pass of jobs 2 and 3. A lock directory on GBBOOT (`.lock`, mkdir is atomic
      on vfat) keeps it and the daemon from building a slot at the same time; the daemon clears a stale lock at start.
-- **Other commands** (also usable from Ubuntu Live): `build-slot a|b`, `init a|b`, `show`, `misc`, `sync-now`.
+- **Other commands** (also usable from Ubuntu Live): `build-slot a|b`, `init a|b`, `show`, `misc`, `misc-activate a|b`, `sync-now`.
 
 ### 4. Enabling update_engine and postinstall
 
