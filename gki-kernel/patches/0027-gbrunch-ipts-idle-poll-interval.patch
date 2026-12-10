@@ -1,0 +1,47 @@
+From: GBRUNCH
+Subject: [PATCH] HID: ipts: shorter poll interval after idle (module parameter)
+
+The Surface Pro 7 runs IPTS in poll mode. While input arrives the receiver polls every 1-5 ms;
+after five seconds without data it sleeps 200 ms between polls, so the first pen or touch contact
+after a pause is read up to 200 ms late (the start of a stroke lags visibly). Make the idle interval
+the module parameter idle_poll_ms, default 16 ms (one 60 Hz frame), writable at run time under
+/sys/module/ipts/parameters/. System suspend freezes timekeeping, so the shorter interval adds
+wake-ups only while the system is awake.
+
+diff --git a/drivers/hid/ipts/receiver.c b/drivers/hid/ipts/receiver.c
+index 977724c72..c09a1b547 100644
+--- a/drivers/hid/ipts/receiver.c
++++ b/drivers/hid/ipts/receiver.c
+@@ -8,6 +8,7 @@
+ #include <linux/delay.h>
+ #include <linux/err.h>
+ #include <linux/kthread.h>
++#include <linux/moduleparam.h>
+ #include <linux/time64.h>
+ #include <linux/timekeeping.h>
+ #include <linux/types.h>
+@@ -33,6 +34,15 @@ static u32 ipts_receiver_current_doorbell(struct ipts_context *ipts)
+ 	return *doorbell;
+ }
+ 
++/*
++ * GBRUNCH: sleep between polls once no data came for n seconds. Upstream uses 200 ms, so the first
++ * pen or touch contact after five idle seconds waits up to 200 ms before it is read. 16 ms (one frame
++ * at 60 Hz) keeps that start-of-stroke delay below a frame for about 60 wake-ups a second while idle.
++ */
++static unsigned int idle_poll_ms = 16;
++module_param(idle_poll_ms, uint, 0644);
++MODULE_PARM_DESC(idle_poll_ms, "Poll interval in ms after 5 s without input (upstream: 200)");
++
+ static void ipts_receiver_backoff(time64_t last, u32 n)
+ {
+ 	/*
+@@ -44,7 +54,7 @@ static void ipts_receiver_backoff(time64_t last, u32 n)
+ 	if (last + n > ktime_get_seconds())
+ 		usleep_range(1 * USEC_PER_MSEC, 5 * USEC_PER_MSEC);
+ 	else
+-		msleep(200);
++		msleep(clamp(READ_ONCE(idle_poll_ms), 1U, 1000U));
+ }
+ 
+ static int ipts_receiver_event_loop(struct ipts_thread *thread)

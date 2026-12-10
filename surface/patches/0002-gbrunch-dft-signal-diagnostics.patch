@@ -1,0 +1,154 @@
+diff --git a/src/core/generic/dft.hpp b/src/core/generic/dft.hpp
+index e0f87ec..767a14b 100644
+--- a/src/core/generic/dft.hpp
++++ b/src/core/generic/dft.hpp
+@@ -12,10 +12,13 @@
+ #include <ipts/samples/dft.hpp>
+ #include <ipts/samples/stylus.hpp>
+ 
++#include <spdlog/spdlog.h>
++
+ #include <algorithm>
+ #include <cmath>
+ #include <optional>
+ #include <utility>
++#include <vector>
+ 
+ namespace iptsd::core {
+ 
+@@ -45,6 +48,51 @@ private:
+ 	// This is used to override the contact state in the pressure frame handling.
+ 	std::optional<bool> m_mppv2_in_contact = std::nullopt;
+ 
++	/*
++	 * GBRUNCH: signal statistics for tuning the [DFT] thresholds on a device. One log line per
++	 * proximity session (and every 1000 position windows while the pen stays near), with the
++	 * percentiles of the magnitudes the thresholds are compared against and the reason of every
++	 * lost proximity or contact. Collected only while the pen is near; costs a few vector pushes.
++	 */
++	struct Diag {
++		u32 pos = 0;          // position windows with proximity
++		u32 lift_size = 0;    // lifts: window too small
++		u32 lift_mag = 0;     // lifts: x[0]/y[0] magnitude <= PositionMinMag
++		u32 lift_nan = 0;     // lifts: interpolate_position NaN (amp < PositionMinAmp or bad fit)
++		u32 pwin = 0;         // pressure windows
++		u32 p_weak = 0;       // contact false: row magnitude < 2 * FreqMinMag
++		u32 p_le0 = 0;        // contact false: interpolated frequency gives p <= 0
++		u32 p_mpp2 = 0;       // contact kept by the MPP v2 contact rows
++		u32 tilt_ok = 0;      // windows where x[1] and y[1] pass TiltMinMag
++		std::vector<u32> pos_mag {};   // min(x[0], y[0]) magnitude
++		std::vector<u32> tilt_mag {};  // min(x[1], y[1]) magnitude
++		std::vector<u64> freq_mag {};  // max row x+y magnitude of the pressure window
++	} m_diag {};
++
++	template <class T>
++	static std::string pct(std::vector<T> v)
++	{
++		if (v.empty())
++			return "-";
++		std::sort(v.begin(), v.end());
++		const auto at = [&](f64 q) { return v[casts::to<usize>(q * casts::to<f64>(v.size() - 1))]; };
++		return fmt::format("{}/{}/{}/{}/{}", v.front(), at(0.1), at(0.5), at(0.9), v.back());
++	}
++
++	void diag_flush(const char *why)
++	{
++		Diag &d = m_diag;
++		if (d.pos == 0 && d.pwin == 0)
++			return;
++		spdlog::info("dftdiag {}: pos={} lift(size/mag/nan)={}/{}/{} pos_mag(min/p10/p50/p90/max)={} "
++		             "pwin={} nocontact(weak/p<=0)={}/{} mpp2_contact={} freq_mag={} (FreqMinMag*2={}) "
++		             "tilt_ok={} tilt_mag={} (TiltMinMag={})",
++		             why, d.pos, d.lift_size, d.lift_mag, d.lift_nan, pct(d.pos_mag), d.pwin,
++		             d.p_weak, d.p_le0, d.p_mpp2, pct(d.freq_mag), 2 * m_config.dft_freq_min_mag,
++		             d.tilt_ok, pct(d.tilt_mag), m_config.dft_tilt_min_mag);
++		d = Diag {};
++	}
++
+ public:
+ 	DftStylus(Config config, const DeviceInfo &info)
+ 		: m_config {std::move(config)},
+@@ -108,12 +156,22 @@ private:
+ 	void handle_position(const ipts::samples::DftWindow &dft)
+ 	{
+ 		if (dft.x.size() <= 1) {
++			if (m_stylus.proximity)
++				m_diag.lift_size++;
+ 			this->lift();
+ 			return;
+ 		}
+ 
++		if ((m_stylus.proximity || dft.x[0].magnitude > m_config.dft_position_min_mag) &&
++		    m_diag.pos_mag.size() < 4096) {
++			m_diag.pos_mag.push_back(std::min(dft.x[0].magnitude, dft.y[0].magnitude));
++			m_diag.tilt_mag.push_back(std::min(dft.x[1].magnitude, dft.y[1].magnitude));
++		}
++
+ 		if (dft.x[0].magnitude <= m_config.dft_position_min_mag ||
+ 		    dft.y[0].magnitude <= m_config.dft_position_min_mag) {
++			if (m_stylus.proximity)
++				m_diag.lift_mag++;
+ 			this->lift();
+ 			return;
+ 		}
+@@ -137,11 +195,15 @@ private:
+ 		f64 y = this->interpolate_position(dft.y[0]);
+ 
+ 		if (std::isnan(x) || std::isnan(y)) {
++			if (m_stylus.proximity)
++				m_diag.lift_nan++;
+ 			this->lift();
+ 			return;
+ 		}
+ 
+ 		m_stylus.proximity = true;
++		if (++m_diag.pos >= 1000)
++			this->diag_flush("near");
+ 
+ 		x /= width - 1;
+ 		y /= height - 1;
+@@ -158,6 +220,7 @@ private:
+ 			f64 xt = this->interpolate_position(dft.x[1]);
+ 			f64 yt = this->interpolate_position(dft.y[1]);
+ 
++			m_diag.tilt_ok++;
+ 			if (!std::isnan(xt) && !std::isnan(yt)) {
+ 				xt /= width - 1;
+ 				yt /= height - 1;
+@@ -238,10 +301,27 @@ private:
+ 		const f64 p =
+ 			1 - this->interpolate_frequency(dft, ipts::protocol::dft::PRESSURE_ROWS);
+ 
++		u64 maxm = 0;
++		for (u8 i = 0; i < ipts::protocol::dft::PRESSURE_ROWS; i++)
++			maxm = std::max<u64>(maxm, u64 {dft.x[i].magnitude} + dft.y[i].magnitude);
++		if (m_stylus.proximity && m_diag.freq_mag.size() < 4096) {
++			m_diag.pwin++;
++			m_diag.freq_mag.push_back(maxm);
++		}
++
+ 		if (p > 0) {
+ 			m_stylus.contact = true;
+ 			m_stylus.pressure = std::clamp(p, 0.0, 1.0);
++		} else if (!m_stylus.proximity) {
++			m_stylus.contact = m_mppv2_in_contact.value_or(false);
++			m_stylus.pressure = 0;
+ 		} else {
++			if (std::isnan(p))
++				m_diag.p_weak++;
++			else
++				m_diag.p_le0++;
++			if (m_mppv2_in_contact.value_or(false))
++				m_diag.p_mpp2++;
+ 			m_stylus.contact = m_mppv2_in_contact.value_or(false);
+ 			m_stylus.pressure = 0;
+ 		}
+@@ -429,6 +509,8 @@ private:
+ 	 */
+ 	void lift()
+ 	{
++		if (m_stylus.proximity)
++			this->diag_flush("lift");
+ 		m_stylus.proximity = false;
+ 		m_stylus.contact = false;
+ 		m_stylus.button = false;

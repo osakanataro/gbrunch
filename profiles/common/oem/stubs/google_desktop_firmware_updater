@@ -1,0 +1,5 @@
+#!/system/bin/sh
+# gbrunch: OTA postinstall runs this to update the Googlebook GSC and AP/EC firmware. This PC has neither;
+# the real tool waits forever for the GSC executor service (gscutil-executor.rc is not loaded).
+echo "gbrunch: google_desktop_firmware_updater $* skipped (no Googlebook GSC/AP firmware on this PC)"
+exit 0

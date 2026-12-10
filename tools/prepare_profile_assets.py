@@ -72,6 +72,10 @@ service gbrunch.skipsetup /system/bin/sh /oem/gbrunch-skip-setup.sh
 on property:sys.boot_completed=1
     start gbrunch.skipsetup
 '''
+RC_RENAME_ANCHOR='import /vendor/etc/init/android.hardware.power-service.pixel-libperfmgr.rc\n'
+RC_RENAMED_IMPORTS=('import /vendor/etc/init/android.hardware.power-service.desktop.rc\n'
+                    'import /vendor/etc/init/android.hardware.thermal-service.desktop.rc\n'
+                    'import /vendor/etc/init/thermal-symlinks-desktop.rc\n')
 INIT_ANCHOR='''    mount none /oem/weaver-manifest.xml /vendor/etc/vintf/manifest/android.hardware.weaver-service.android-desktop.xml bind
 '''
 # target: 'initrd' -> /lib/firmware in the generated ramdisk (needed before /oem mounts),
@@ -85,7 +89,7 @@ PROFILES={
  # Hardware not yet booted; firmware names from the drivers' MODULE_FIRMWARE declarations and linux-surface.
  'surface-pro-7':{
   'board':'Surface Pro 7',
-  'compat_sha256':'572a33fbfa3281ce08b5c1d004ec851b74083171a26b5898f9df68994d607257',  # kernel 6.18.21-gbrunch-sp7 modules + firmware + DRAS audio (speaker, internal mic, 3.5 mm jack) + iptsd + tinymix + sys.use_memfd + IPU4P camera (ov5693/ov8865, libcamera softISP; firmware local-only) + density 240 + camera fixes (sensor delays, native orientation, 10 ms flicker period, HAL log-levels file, ov8865 SCLK pixel rate, V4L2/DelayedControls debug (logger log-levels file) + periodic kernel log, ov8865 fine gain, ISYS dyndbg, filtered kernel log, IPU4P unpacked RAW only), binned max width, full-width source, debug off, SetupWizard skip, power drivers (pmc_core, RAPL, int340x) + powerlog + suspend_notifier + dw9719 suspend fix + PM kernel log + IPTS input exclusion + log rotation
+  'compat_sha256':'bc5e60c3ad4b1498e0627695fa44e1fcd07941f516dcf562851f565dc96013cf',  # kernel 6.18.21-gbrunch-sp7 modules + firmware + DRAS audio (speaker, internal mic, 3.5 mm jack) + iptsd + tinymix + sys.use_memfd + IPU4P camera (ov5693/ov8865, libcamera softISP; firmware local-only) + density 240 + camera fixes (sensor delays, native orientation, 10 ms flicker period, HAL log-levels file, ov8865 SCLK pixel rate, V4L2/DelayedControls debug (logger log-levels file) + periodic kernel log, ov8865 fine gain, ISYS dyndbg, filtered kernel log, IPU4P unpacked RAW only), binned max width, full-width source, debug off, SetupWizard skip, power drivers (pmc_core, RAPL, int340x) + powerlog + suspend_notifier + dw9719 suspend fix + PM kernel log + IPTS input exclusion + log rotation + pen latency (IPTS idle poll 16 ms, SF durations 10.5 ms, iptsd nice -10) + pen tilt log (Pen-Logs) + 16833189+ power/thermal HAL rc names + iptsd DFT diagnostics + adb tuning entry (temporary)
   'kernel':True,
   'stock_modules':False,
   'evidence':'kernel 6.18 driver tables (i915 ICL, iwlwifi QuZ, surface_aggregator_registry sp7, surface_gpe DMI) and linux-surface; no device log yet',
@@ -99,6 +103,8 @@ PROFILES={
   # uid system with groups uhid/input, which own the device nodes, so no CAP_DAC_OVERRIDE is needed; the rules give
   # that domain the IPTS hidraw node, /dev/uinput and the /oem/surface binaries.
   'oem_files':[('surface/iptsd.sh','vendor_configs_file'),('surface/audiodump.sh','vendor_configs_file'),
+               # Pen tilt check: GBLOG/Pen-Logs/pen-DATE.txt, raw stylus events for 30 min (service gbrunch.pentilt).
+               ('surface/pentilt.sh','vendor_configs_file'),
                # Battery diagnostics: GBLOG/Power-Logs/power-DATE-{trace,detail}.txt (service gbrunch.powerlog).
                ('power/powerlog.sh','vendor_configs_file'),
                # InputReader ignores the kernel IPTS inputs, whose removal on suspend aborted every suspend (file comment).
@@ -117,13 +123,19 @@ PROFILES={
                 ('/oem/camera/lib64','/vendor/lib64/libcamera')],
   # qemu.sf.lcd_density: the base init sets 160 (HP 15.6" 1080p); the SP7 panel is 12.3" 2736x1824 (267 dpi), where 160
   # makes text and the 10dp scrollbar overlay about 60 % of their intended size. 240 gives a 1824x1216dp desktop.
-  'init_early':['setprop ro.hardware.camera gbrunch','setprop qemu.sf.lcd_density 240'],
+  # Pen latency: SurfaceFlinger wakes 15.7 ms before vsync when debug.sf.*.duration are unset (the GBLOG
+  # SurfaceFlinger dump, 2026-12-06). 10.5 ms (the Pixel value for 60 Hz) shows a frame about 5 ms sooner; the
+  # earlyGl pair covers GPU (client) composition, which this display uses with more than one layer.
+  'init_early':['setprop ro.hardware.camera gbrunch','setprop qemu.sf.lcd_density 240',
+                'setprop debug.sf.late.sf.duration 10500000','setprop debug.sf.late.app.duration 16600000',
+                'setprop debug.sf.early.sf.duration 10500000','setprop debug.sf.early.app.duration 16600000',
+                'setprop debug.sf.earlyGl.sf.duration 10500000','setprop debug.sf.earlyGl.app.duration 16600000'],
   # surface/build-iptsd.sh output (iptsd v3.1.1, static Android x86_64; hashes printed by the script, reproducible).
   # bin/ is executed by the gbrunch.iptsd service (shell domain, rule execute_no_trans on vendor_file); etc/ and
   # share/iptsd are read as /oem/surface/etc/iptsd.conf and the device presets.
   'oem_surface':[
-   {'file':'bin/iptsd','sha256':'d4a2c9913e4127cb404006505e06f31ffd1b3a45caab25fa83dbfe366ae13615','mode':'0755'},
-   {'file':'bin/iptsd-check-device','sha256':'44a11ee66607e7e30040250ffacd1ae6d6653e3875a0262c55eab32bd96d61a4','mode':'0755'},
+   {'file':'bin/iptsd','sha256':'05320559617e9593cad25f49e0be954fb24fff34e0f73d1c9951b9fe41c7d033','mode':'0755'},
+   {'file':'bin/iptsd-check-device','sha256':'ab21d2ce68d90f24348690e75e59de63a96932c3cd5c09da79d76e1d819adef3','mode':'0755'},
    {'file':'bin/tinymix','sha256':'dcbd096ee40f8d929fff05582483717f6019935bb6242d3135d8266a304b92d5','mode':'0755'},  # surface/build-tinymix.sh
    {'file':'licenses/tinyalsa-NOTICE.txt','sha256':'1401e1769d37424806c1f453124a7220b7fe544c82cdc68d3137c64451baf61e'},
    {'file':'etc/iptsd.conf','sha256':'c12573855d7ea300643f83e46950abc55874a4e74b6f382a4bc6f90ce6c23d9b','label':'vendor_configs_file'},
@@ -189,8 +201,15 @@ service gbrunch.iptsd /system/bin/sh /oem/surface/iptsd.sh
     class late_start
     user system
     group system uhid input
+    # nice -10 like inputflinger's threads: pen frames are not delayed behind app work under load.
+    priority -10
     seclabel u:r:shell:s0
     disabled
+
+# Tuning entry (temporary): the adb shell may set debug.* properties; a new value restarts iptsd, which then
+# reads /data/local/tmp/iptsd.conf when present (surface/iptsd.sh).
+on property:debug.gbrunch.iptsd.restart=*
+    restart gbrunch.iptsd
 
 service gbrunch.powerlog /system/bin/sh /oem/power/powerlog.sh
     class late_start
@@ -201,11 +220,21 @@ service gbrunch.powerlog /system/bin/sh /oem/power/powerlog.sh
     disabled
     oneshot
 
+# Group input: read access to the iptsd uinput stylus node for getevent.
+service gbrunch.pentilt /system/bin/sh /oem/surface/pentilt.sh
+    class late_start
+    user shell
+    group shell input log
+    seclabel u:r:shell:s0
+    disabled
+    oneshot
+
 # pm_debug_messages: the kernel log names the wakeup source or step that aborts a suspend
 # (powerlog copies those lines to Power-Logs/power-DATE-kernel.txt).
 on property:sys.boot_completed=1
     write /sys/power/pm_debug_messages 1
     start gbrunch.powerlog
+    start gbrunch.pentilt
 
 service gbrunch.audiodump /system/bin/sh /oem/surface/audiodump.sh
     class late_start
@@ -343,7 +372,7 @@ on boot
  },
  'hp-dragonfly-g4':{
   'board':'8B63',
-  'compat_sha256':'4c59986620ad51d100fb590fed587772e36c3e3dec88c2f0789780a53dcc4779',  # + libcamera patches 0001-0007, hi556 anti-flicker (50 Hz), SetupWizard skip, powerlog + PM kernel log, stock suspend_notifier, ACPI power button kept, log rotation, power-button wake filter, S0ix diagnostics (pmcdiag + PCI/xe/cpuidle state)
+  'compat_sha256':'be729b7bec7083b9f2b2f61984307bdc16d165c146ebd6d8efb5dfad2b4e762a',  # + libcamera patches 0001-0007, hi556 anti-flicker (50 Hz), SetupWizard skip, powerlog + PM kernel log, stock suspend_notifier, ACPI power button kept, log rotation, power-button wake filter, S0ix diagnostics (pmcdiag + PCI/xe/cpuidle state) + 16833189+ power/thermal HAL rc names + debugfs opt-in (OTA postinstall)
   # Physical test 2026-10-31: with defaults the RPL-U eDP primary plane faulted
   # ("[PLANE:33:plane 1A] fault", Y-tiled XRGB via DPT) and the panel went black.
   # These xe display options removed every fault; setup and apps then worked.
@@ -376,7 +405,8 @@ on boot
    ('shell','sysfs_wakeup','dir','search,read,open,getattr'),
    ('shell','sysfs_wakeup','file','open,read,getattr'),
    ('shell','sysfs_wakeup','lnk_file','read,getattr'),
-   # gbrunch.pmcdiag (root, domain shell) reads /sys/kernel/debug/pmc_core; init mounts debugfs for it.
+   # gbrunch.pmcdiag (root, domain shell) reads /sys/kernel/debug/pmc_core; init mounts debugfs for it only
+   # with persist.gbrunch.debugfs=1 (see the rc below: a mounted debugfs breaks OTA postinstall).
    ('init','debugfs','filesystem','mount'),
    ('init','sysfs','dir','mounton'),
    ('shell','debugfs','dir','search,read,open,getattr'),
@@ -489,9 +519,15 @@ service gbrunch.pmcdiag /system/bin/sh /oem/power/pmcdiag.sh
 on property:sys.boot_completed=1
     write /sys/power/pm_debug_messages 1
     write /sys/module/intel_pmc_core/parameters/warn_on_s0ix_failures 1
-    mount debugfs debugfs /sys/kernel/debug
     start gbrunch.powerlog
     start gbrunch.pmcdiag
+
+# debugfs (for pmcdiag's /sys/kernel/debug/pmc_core) only on request: a mounted debugfs makes OTA
+# postinstall hang. ART's pre-reboot dexopt (dexopt_chroot_setup) bind-mounts every mount under /sys into
+# its chroot, SELinux denies it debugfs, and the update stops at "optimizing". Stock Googlebooks never
+# mount debugfs. To enable: setprop persist.gbrunch.debugfs 1 (adb root shell) and reboot.
+on property:sys.boot_completed=1 && property:persist.gbrunch.debugfs=1
+    mount debugfs debugfs /sys/kernel/debug
 ''',
   # Extra post-fs-data commands. /data/vendor/camera is created by Ruby's excluded init.common.rc;
   # the camera effects pipeline caches there.
@@ -849,6 +885,12 @@ def main():
         subprocess.run(['debugfs','-R','dump /init.gbrunch.rc %s'%rc,str(tmp/'compat.ext4')],check=True,capture_output=True,env=ENV)
         text=rc.read_text();rc.unlink()
         replace_oem_text(tmp/'compat.ext4','/init.gbrunch.rc',text[-200:],text[-200:]+SKIP_SETUP_RC)
+        # 16833189 renamed the power and thermal HAL init files (pixel-libperfmgr/pixel -> desktop). The V7 import
+        # list only names the old files, so on 17068098 no IPower service started and system_server's
+        # PowerManagerService waited for it until the watchdog killed it, every 65 s (Surface Pro 7, 2026-12-10:
+        # Google logo, then a black screen). Import both names; init only warns about a missing import file.
+        if RC_RENAME_ANCHOR in text:
+            replace_oem_text(tmp/'compat.ext4','/init.gbrunch.rc',RC_RENAME_ANCHOR,RC_RENAME_ANCHOR+RC_RENAMED_IMPORTS)
         # (the real base image ships the logger; small test images do not)
         if subprocess.run(['debugfs','-R','stat /gbrunch-logger.sh',str(tmp/'compat.ext4')],capture_output=True,text=True,env=ENV).stdout:
             replace_oem_text(tmp/'compat.ext4','/gbrunch-logger.sh',LOGGER_ROTATE_ANCHOR,LOGGER_ROTATE_ANCHOR+LOGGER_ROTATE)

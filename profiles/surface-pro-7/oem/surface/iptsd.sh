@@ -10,7 +10,17 @@ while [ "$i" -lt 60 ]; do
 	for d in /dev/hidraw*; do
 		[ -e "$d" ] || continue
 		if /oem/surface/bin/iptsd-check-device -q -t touchscreen "$d" 2>/dev/null; then
-			log "starting iptsd on $d"
+			# Tuning entry (temporary, for finding the [DFT] thresholds over adb): when the adb shell has put
+			# /data/local/tmp/iptsd.conf, iptsd reads it instead of /oem/surface/etc/iptsd.conf and iptsd.d.
+			# After editing it, "setprop debug.gbrunch.iptsd.restart N" (any new value) restarts this service.
+			# The patched iptsd logs "dftdiag" lines with the signal magnitudes per pen proximity session.
+			tune=/data/local/tmp/iptsd.conf
+			if [ -r "$tune" ]; then
+				log "starting iptsd on $d with $tune: $(grep -v '^ *#' "$tune" | grep . | tr '\n' ' ')"
+				export IPTSD_CONFIG_FILE=$tune
+			else
+				log "starting iptsd on $d"
+			fi
 			# iptsd's own messages (device, mode, "Stylus is disabled!", errors) go to logcat line by line.
 			/oem/surface/bin/iptsd "$d" 2>&1 | while IFS= read -r l; do log "iptsd: $l"; done
 			log "iptsd exited"

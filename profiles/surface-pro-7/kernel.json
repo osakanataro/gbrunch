@@ -30,7 +30,8 @@
     "gki-kernel/patches/0023-gbrunch-ov8865-fine-analogue-gain.patch",
     "gki-kernel/patches/0024-gbrunch-ipu4p-no-packed-raw.patch",
     "gki-kernel/patches/0025-gbrunch-suspend-notifier.patch",
-    "gki-kernel/patches/0026-gbrunch-dw9719-suspend-best-effort.patch"
+    "gki-kernel/patches/0026-gbrunch-dw9719-suspend-best-effort.patch",
+    "gki-kernel/patches/0027-gbrunch-ipts-idle-poll-interval.patch"
   ],
   "ramdisk_modules": [
     "i915"
