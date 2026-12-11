@@ -226,6 +226,12 @@ daemon() {
 	if [ "$rebuild" = 1 ] || [ ! -f "$MNT/slot_$CUR/kernel" ] || [ "$(env_get "gb_digest_$CUR")" != "$(vb_digest "$BLK/vbmeta_$CUR")" ]; then
 		build_slot "$CUR"
 	fi
+	# A new initrd part (GBRUNCH update, e.g. a replacement kernel's modules) must reach the other slot too: GRUB may
+	# still boot it (pending update or fallback), and a profile kernel on the EFI partition serves both slots.
+	o=$(other "$CUR")
+	if [ "$rebuild" = 1 ] && [ -f "$MNT/slot_$o/kernel" ] && [ "$(env_get "gb_gone_$o")" != 1 ]; then
+		( build_slot "$o" ) || log "slot $o not rebuilt with the new initrd part"
+	fi
 	act=$(env_get gb_active)
 	if [ "$act" != "$CUR" ]; then
 		if grep -q 'androidboot.gbrunch_manual=1' /proc/cmdline; then
@@ -245,6 +251,20 @@ daemon() {
 			fi
 		else
 			env_set "gb_active=$CUR"; log "grubenv active slot set to running slot $CUR"
+		fi
+	fi
+	# misc already names the other slot, yet GRUB was told to boot this one: update_engine switched misc right before
+	# a reboot that slotsync did not see in time. Android on this slot then drops the pending update, so the other
+	# slot must not be armed later from this stale switch. Mark it unbootable as a bootloader would after skipping it;
+	# applying the update again re-activates it in misc and re-arms it (gb_miscoff, follow_misc).
+	if misc_ok; then
+		want=$(misc_active)
+		if [ "$want" != "$CUR" ] && [ "$(env_get gb_active)" = "$CUR" ] && [ "$(misc_success "$want")" != 1 ]; then
+			stamp=$(vb_digest "$BLK/vbmeta_$want" | cut -c1-16)
+			if misc_mark_unbootable "$want"; then
+				env_set "gb_failed_$want=$stamp" "gb_miscoff_$want=$stamp"
+				log "misc: slot $want (stamp $stamp) was activated before the last reboot but GRUB booted $CUR; marked it unbootable"
+			fi
 		fi
 	fi
 	while :; do

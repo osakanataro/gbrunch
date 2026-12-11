@@ -5,7 +5,8 @@ Status: experimental, implemented and tested on the HP Dragonfly G4 with the ODM
 16833189 → 17068098 from Settings, booted the new slot, marked it successful and finished the snapshot merge.
 GRUB's fallback to the old slot was then tested twice (see "Test results").
 
-Surface Pro 7 is out of scope: it boots its own kernel, so a Google OTA cannot update its kernel.
+Profiles with a replacement kernel (Surface Pro 7) are supported and tested on hardware (2026-12-12, R2 -> 17068098
+inside SetupWizard, own kernel kept): see section 5. A Google OTA updates their Android, never their kernel.
 
 ## Facts this design rests on (checked on 17068098)
 
@@ -157,6 +158,15 @@ Surface Pro 7 is out of scope: it boots its own kernel, so a Google OTA cannot u
      `shutdown critical`) starts on `sys.shutdown.requested`, which ShutdownThread sets first, and runs
      `gbrunch-slotsync.sh sync-now`: one pass of jobs 2 and 3. A lock directory on GBBOOT (`.lock`, mkdir is atomic
      on vfat) keeps it and the daemon from building a slot at the same time; the daemon clears a stale lock at start.
+     That pass still races the reboot: on the Surface Pro 7, init rebooted 0.7 s after update_engine switched misc
+     and killed the pass after it built slot b but before it wrote grubenv. GRUB booted a, and Android on a dropped
+     the pending update (SetupWizard then reported an install error). A second pass, `gbrunch.slotsync_last`, now
+     runs from `on shutdown` with `exec_start`. init runs that trigger inside its reboot sequence and does not reboot
+     until the pass exits.
+  7. **Stale switch at boot.** If misc names the other slot (not yet successful) while grubenv chose this one, the
+     switch was missed before the last reboot, and the update is gone. The daemon marks that slot unbootable in misc
+     and records `gb_failed`/`gb_miscoff`, as for a fallback. Applying the update again re-activates it in misc and
+     re-arms it (job 3). Not yet seen on hardware since the fix.
 - **Other commands** (also usable from Ubuntu Live): `build-slot a|b`, `init a|b`, `show`, `misc`, `misc-activate a|b`, `sync-now`.
 
 ### 4. Enabling update_engine and postinstall
@@ -175,6 +185,28 @@ Surface Pro 7 is out of scope: it boots its own kernel, so a Google OTA cannot u
        it in early-init. The stub does nothing and exits 0.
 - Updates stay user-initiated from Settings. The SetupWizard OTA skip and the Gservices overrides stay.
 
+### 5. Profiles with a replacement kernel (Surface Pro 7)
+
+The Surface Pro 7 cannot boot Google's kernel (no Ice Lake i915, no AVX-VNNI emulator). Its A/B image keeps its own
+kernel and lets an OTA update everything else.
+- **Kernel.** For a profile whose assets carry `replacement_kernel`, `build_odm_experiment.py --ab` checks the EFI
+  kernel against the profile hash and writes `linux /EFI/GBRUNCH/kernel` into `gbslot_boot`. Every slot boots that
+  kernel; `slot_X/kernel` (Google's, still extracted by slotsync) is not used. The kernel is 24 MB and does not fit
+  in GBRUNCH (9 MB free), so it stays on the EFI partition. A kernel update is still `apply-image-update.sh`
+  (EFI-SYSTEM and GBRUNCH); it serves both slots at once.
+- **First-stage modules.** The profile's initrd overlay (i915 closure, `modules.load`, display firmware, fstab) is
+  everything after Google's ramdisks, so it becomes `gbrunch-initrd.lz4` exactly as on the Dragonfly. Google's
+  ramdisk modules stay in the initrd but are not in `modules.load`.
+- **Both slots follow the initrd part.** When slotsync finds a new `gbrunch-initrd.lz4` in GBRUNCH (after a kernel
+  update), it rebuilds the running slot and also the other slot, unless that slot is gone. GRUB may still boot the
+  other slot, and its modules must match the one EFI kernel.
+- **GBVENDOR additions.** The Surface Pro 7's GBVENDOR adds the same files as the Dragonfly's plus the IPU4P camera
+  firmware (local only). Firmware that GBVENDOR adds below `/vendor/firmware` goes to `/odm/firmware`, which
+  ueventd also searches. The profile's SELinux rules come from the assets' `extra-rules.json`, as before.
+- **Limits.** The kernel stays at its ACK revision. That works while Google's Android stays on the same kernel
+  branch and KMI (16693588 to 17068098 did). A build that needs a newer kernel, or that uses CPU instructions the
+  Ice Lake lacks, fails to boot and GRUB falls back. The kernel's security fixes still come only from rebuilding it.
+
 ## Test results (Dragonfly, 2026-12-10)
 
 | Phase | What | Result |
@@ -186,6 +218,16 @@ Surface Pro 7 is out of scope: it boots its own kernel, so a Google OTA cannot u
 | 3 | Real failed update: fresh R2, Settings applies the 121 MB delta; before the first boot of b, `slot_b/initrd` is broken. | Three panics, fallback to a (R2). slotsync records the failure and marks b unbootable in `misc`. Settings shows "Couldn't update / Installation problem / Try again". |
 | 5 | Stock SetupWizard on a fresh R2 install (`keep-setupwizard` on GBLOG). | The wizard finds the mandatory 121 MB update, installs it and reboots by itself. The shutdown pass (job 6) built `slot_b` and armed grubenv within 1 s of the shutdown request; the daemon had not seen the misc change yet. b boots 17068098, the wizard finishes, the merge completes, and slotsync sets `gb_gone_a=1`. |
 | 4 | "Try again" after phase 3, with `slot_b/initrd` restored. | update_engine applies the update again and activates b. slotsync logs "update_engine re-activated slot b … trying it again", builds b and arms grubenv. b boots 17068098, is marked successful, and the merge completes. |
+
+
+## Test results (Surface Pro 7, 2026-12-11/12)
+
+| Step | What | Result |
+|---|---|---|
+| 1 | Back up the whole internal disk to the NAS. Write R2 16833189 (ODM + A/B, own kernel) with `apply-image-update.sh --internal --system`. Wipe userdata and metadata. | GBVENDOR split and slot a built from Live. GRUB boots slot a with `/EFI/GBRUNCH/kernel`. SetupWizard is shown. |
+| 2 | SetupWizard applies the 121 MB delta to 17068098. | Install and postinstall succeed. init reboots 0.7 s later and kills the shutdown pass before grubenv. GRUB boots a, Android drops the update, SetupWizard shows an install error. |
+| 3 | Add `gbrunch.slotsync_last` (`on shutdown`, `exec_start`). Wipe and retry. | GRUB: "slot b: new build". Slot b boots 17068098 on `6.18.21-gbrunch-sp7`. b is marked successful, the merge completes and slot a is marked gone. SetupWizard finishes; Settings reports the 2026-12-01 patch level. |
+| 4 | Write the NAS backup back. | Every hash matches. The device boots with its old data, lock screen and pen. |
 
 ## Lessons
 
@@ -213,6 +255,6 @@ Surface Pro 7 is out of scope: it boots its own kernel, so a Google OTA cannot u
   larger kernel jump may need the xe modules left out of the early archive.
 - **vendor_boot cmdline/bootconfig changes in an update are ignored** (gbrunch's cmdline is fixed).
 - **userdata is not encrypted in this experiment.** Virtual A/B COW files on /data worked unencrypted.
-- **No automated GBBOOT migration** for images or dual-boot installs (section 1).
+- **No GBBOOT support in the dual-boot installer** (section 1).
 - The Dragonfly currently carries the slotsync, policy and grub.cfg changes written in place. A rebuilt image from
   this source would match, except for the extended OTA logcat that was added to its logger by hand.

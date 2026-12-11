@@ -9,7 +9,8 @@ an OTA. This tool makes a variant where
   * /odm/etc/selinux/odm_sepolicy.cil carries gbrunch's policy rules, and a placeholder
     /odm/etc/selinux/precompiled_sepolicy whose .sha256 sidecars never match, so init compiles the split
     policy on the device (the same path it takes after any system update);
-  * camera.gbrunch.so goes to /odm/lib64/hw, the scrollbar RRO to /odm/overlay;
+  * camera.gbrunch.so goes to /odm/lib64/hw, the scrollbar RRO to /odm/overlay, firmware that GBVENDOR adds to
+    /vendor/firmware (the Surface Pro 7's local-only IPU4P firmware) to /odm/firmware, which ueventd also searches;
   * DRAS fallback XMLs reach /vendor/etc through a read-only overlayfs (lowerdir /odm/gbrunch/vendor-etc);
   * the firmware-tool stubs are bind-mounted over /vendor/bin/*;
   * gbrunch.odmcheck writes GBLOG/ODM-Check/odm-DATE.txt about 60 s after boot.
@@ -89,10 +90,20 @@ AB_RC=(
     'service gbrunch.slotsync_now /system/bin/sh /oem/boot/gbrunch-slotsync.sh sync-now\n'
     '    user root\n    group root system\n    seclabel u:r:gbrunch_slotsync:s0\n'
     '    setenv GB_MNT /oem/gbboot\n    setenv GB_LOG /oem/gbboot/slotsync.log\n    disabled\n    oneshot\n    shutdown critical\n\n'
-    'on property:sys.shutdown.requested=*\n    start gbrunch.slotsync_now\n\n')
+    'on property:sys.shutdown.requested=*\n    start gbrunch.slotsync_now\n\n'
+    # The pass above races the reboot: on a fast machine (Surface Pro 7) init rebooted 1 s after update_engine
+    # switched misc, while the pass was still writing grubenv. "on shutdown" runs in init's reboot sequence before
+    # the reboot itself, and exec_start blocks that sequence until the second pass has finished.
+    'service gbrunch.slotsync_last /system/bin/sh /oem/boot/gbrunch-slotsync.sh sync-now\n'
+    '    user root\n    group root system\n    seclabel u:r:gbrunch_slotsync:s0\n'
+    '    setenv GB_MNT /oem/gbboot\n    setenv GB_LOG /oem/gbboot/slotsync.log\n    disabled\n    oneshot\n    shutdown critical\n\n'
+    'on shutdown\n    exec_start gbrunch.slotsync_last\n\n')
 
-def ab_grub_cfg(s):
-    """grub.cfg: new default entry boots the active slot from GBBOOT (falls back to the legacy EFI kernel)."""
+def ab_grub_cfg(s,kernel=None):
+    """grub.cfg: new default entry boots the active slot from GBBOOT (falls back to the legacy EFI kernel).
+    kernel: a profile's replacement kernel on the EFI partition (e.g. /EFI/GBRUNCH/kernel). Every slot then boots it
+    instead of the slot's Google kernel; only the initrd (Google's ramdisks + the profile's first-stage modules) and
+    the slot's Android come from GBBOOT. An OTA updates Android, never this kernel."""
     m=re.search(r"function gbrunch_boot \{.*?\n linux (\S+) (.*?)\n initrd",s,re.S);args=m.group(2)
     for k in ['androidboot.slot_suffix','androidboot.boot_part_uuid','androidboot.vbmeta.size','androidboot.vbmeta.digest']:
         args,n=re.subn(r' '+re.escape(k)+r'=\S+','',args);assert n==1,k
@@ -111,7 +122,7 @@ def ab_grub_cfg(s):
 ' if [ ! -f ($gbboot)/slot_$s/kernel ]; then echo "GBBOOT has no files for slot $s: legacy boot"; gbrunch_boot; return; fi\n'
 ' eval "set u=\\$gb_uuid_$s"\n eval "set vs=\\$gb_vbsize_$s"\n eval "set vd=\\$gb_digest_$s"\n'
 ' echo "Booting slot $s from GBBOOT (manual=$manual)"\n'
-' linux ($gbboot)/slot_$s/kernel '+args+' androidboot.slot_suffix=_$s androidboot.boot_part_uuid=$u androidboot.vbmeta.size=$vs androidboot.vbmeta.digest=$vd androidboot.gbrunch_manual=$manual\n'
+' linux '+(kernel or '($gbboot)/slot_$s/kernel')+' '+args+' androidboot.slot_suffix=_$s androidboot.boot_part_uuid=$u androidboot.vbmeta.size=$vs androidboot.vbmeta.digest=$vd androidboot.gbrunch_manual=$manual\n'
 ' initrd ($gbboot)/slot_$s/initrd\n')
     end=s.index('}\n',s.index('function gbrunch_boot {'))+2
     s=s[:end]+'function gbslot_boot {\n'+fn+'}\n'+s[end:]
@@ -223,6 +234,13 @@ def main():
         out=subprocess.check_output([str(D),'--offset=%d'%off,'--ls','--path='+path,str(img)],env=env,text=True)
         rows=[l.split() for l in out.splitlines()];i=next(i for i,r in enumerate(rows) if r[:3]==['NID','TYPE','FILENAME'])
         return [(r[2],int(r[1])) for r in rows[i+1:] if len(r)==3 and r[2] not in('.','..')]
+    def walk(img,path,off):
+        """(path, type) of everything below path, parents first; type 2 = directory."""
+        out=[]
+        for name,typ in ls(img,path,off):
+            q=path.rstrip('/')+'/'+name;out.append((q,typ))
+            if typ==2:out+=walk(img,q,off)
+        return out
 
     img=a.image.resolve();parts=gpt(img)
     with open(img,'rb') as f:lp={x['name']:x for x in lp_extents.partitions(f,lp_extents.gpt_super(f))}
@@ -300,6 +318,13 @@ def main():
             add(t,'gbrunch/vendor-etc',meta(img,'/etc',V))
             for n in ETC_XML:add(t,'gbrunch/vendor-etc/'+n,meta(img,'/etc/'+n,GV),cat(img,'/etc/'+n,GV))
             add(t,'gbrunch/stubs',dmeta,label='u:object_r:vendor_file:s0')
+            # Firmware GBVENDOR adds to /vendor/firmware (stock vendor has none of it) -> /odm/firmware.
+            stock_fw={p for p,_ in walk(img,'/firmware',V)} if any(n=='firmware' for n,_ in ls(img,'/',V)) else set()
+            added=[p for p,typ in walk(img,'/firmware',GV) if typ!=2 and p not in stock_fw]
+            dirs=sorted({'/'.join(p.split('/')[:i]) for p in added for i in range(2,p.count('/')+1)})
+            for d in dirs:add(t,d.lstrip('/'),meta(img,d,GV))
+            for path in added:add(t,path.lstrip('/'),meta(img,path,GV),cat(img,path,GV))
+            report['odm_firmware']=added
             for n in STUBS:
                 b=cat(img,'/bin/'+n,GV);assert b'GBRUNCH_HARDWARE_MAINTENANCE_DISABLED' in b,n
                 add(t,'gbrunch/stubs/'+n,meta(img,'/bin/'+n,GV),b)
@@ -371,7 +396,13 @@ def main():
             ppa.replace_oem_text(compat,'/init.gbrunch.rc','on property:sys.boot_completed=1\n    start gbrunch.skipsetup\n',
                 '# gbrunch.skipsetup is not started on A/B images: SetupWizard applies its mandatory update itself.\n')
             run('e2fsck','-fn',compat,stdout=subprocess.DEVNULL)
-            grub=ab_grub_cfg(subprocess.check_output(['mcopy','-i',espimg,'::/EFI/GBRUNCH/grub.cfg','-']).decode())
+            rk=json.loads((a.assets/'native-assets.json').read_text()).get('replacement_kernel')
+            if rk:
+                k=subprocess.check_output(['mcopy','-i',espimg,'::/EFI/GBRUNCH/kernel','-'])
+                assert hashlib.sha256(k).hexdigest()==rk['sha256'],'EFI kernel is not the profile replacement kernel'
+                report['ab_kernel']={'path':'/EFI/GBRUNCH/kernel','release':rk['release'],'sha256':rk['sha256']}
+            grub=ab_grub_cfg(subprocess.check_output(['mcopy','-i',espimg,'::/EFI/GBRUNCH/grub.cfg','-']).decode(),
+                             '/EFI/GBRUNCH/kernel' if rk else None)
             (w/'grub.cfg').write_text(grub)
             report['ab']={'gbrunch_initrd_lz4_sha256':sha(w/'gbrunch-initrd.lz4'),'grub_cfg_sha256':sha(w/'grub.cfg')}
         report['fstab']=fstab
