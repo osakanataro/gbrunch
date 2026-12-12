@@ -72,6 +72,16 @@ service gbrunch.skipsetup /system/bin/sh /oem/gbrunch-skip-setup.sh
 on property:sys.boot_completed=1
     start gbrunch.skipsetup
 '''
+# The compat init.gbrunch.rc forces four HWC colour properties at early-init. Two of them made Night Light
+# far too strong (deep red-orange) because the CTM was applied to gamma-encoded pixels:
+# - use_log_gamma_lut false: without it the HWC falls back from LOG_GAMMA_LUT to the CRTC GAMMA_LUT and applies
+#   the matrix correctly; works on i915 (Surface Pro 7) and xe (Dragonfly G4), 2026-12-12.
+# - enable_color_pipeline false: only for profiles whose kernel has the plane COLOR_PIPELINE (Google's kernel).
+#   On the Surface Pro 7 i915 the HWC then rejects every plane ("does not support COLOR_PIPELINE") and the screen
+#   stays black.
+# force_color_mode 7 (sRGB) and persistent_hdr false stay: Ruby's values (13, true) wash out these SDR panels.
+HWC_LOG_GAMMA_RC='    setprop vendor.hwc.use_log_gamma_lut false\n'
+HWC_COLOR_PIPELINE_RC='    setprop vendor.hwc.drm.enable_color_pipeline false\n'
 RC_RENAME_ANCHOR='import /vendor/etc/init/android.hardware.power-service.pixel-libperfmgr.rc\n'
 RC_RENAMED_IMPORTS=('import /vendor/etc/init/android.hardware.power-service.desktop.rc\n'
                     'import /vendor/etc/init/android.hardware.thermal-service.desktop.rc\n'
@@ -372,6 +382,9 @@ on boot
  },
  'hp-dragonfly-g4':{
   'board':'8B63',
+  # Google's kernel and xe driver expose the plane COLOR_PIPELINE, so the HWC keeps Ruby's own colour pipeline
+  # (see HWC_COLOR_RC). Profiles with a replacement kernel (i915 without COLOR_PIPELINE) must leave this unset.
+  'hwc_color_pipeline':True,
   'compat_sha256':'be729b7bec7083b9f2b2f61984307bdc16d165c146ebd6d8efb5dfad2b4e762a',  # + libcamera patches 0001-0007, hi556 anti-flicker (50 Hz), SetupWizard skip, powerlog + PM kernel log, stock suspend_notifier, ACPI power button kept, log rotation, power-button wake filter, S0ix diagnostics (pmcdiag + PCI/xe/cpuidle state) + 16833189+ power/thermal HAL rc names + debugfs opt-in (OTA postinstall)
   # Physical test 2026-10-31: with defaults the RPL-U eDP primary plane faulted
   # ("[PLANE:33:plane 1A] fault", Y-tiled XRGB via DPT) and the panel went black.
@@ -891,6 +904,10 @@ def main():
         # Google logo, then a black screen). Import both names; init only warns about a missing import file.
         if RC_RENAME_ANCHOR in text:
             replace_oem_text(tmp/'compat.ext4','/init.gbrunch.rc',RC_RENAME_ANCHOR,RC_RENAME_ANCHOR+RC_RENAMED_IMPORTS)
+        if HWC_LOG_GAMMA_RC in text:
+            replace_oem_text(tmp/'compat.ext4','/init.gbrunch.rc',HWC_LOG_GAMMA_RC,'')
+        if profile.get('hwc_color_pipeline') and HWC_COLOR_PIPELINE_RC in text:
+            replace_oem_text(tmp/'compat.ext4','/init.gbrunch.rc',HWC_COLOR_PIPELINE_RC,'')
         # (the real base image ships the logger; small test images do not)
         if subprocess.run(['debugfs','-R','stat /gbrunch-logger.sh',str(tmp/'compat.ext4')],capture_output=True,text=True,env=ENV).stdout:
             replace_oem_text(tmp/'compat.ext4','/gbrunch-logger.sh',LOGGER_ROTATE_ANCHOR,LOGGER_ROTATE_ANCHOR+LOGGER_ROTATE)
