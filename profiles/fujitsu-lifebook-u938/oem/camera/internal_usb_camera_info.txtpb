@@ -1,0 +1,36 @@
+# GBRUNCH fujitsu-lifebook-u938: USB camera modules for Ruby's USB camera HAL, bound over
+# /vendor/etc/camera/internal_usb_camera_info.txtpb. The built-in FJ Camera (04f2:b5e6) is a UVC device;
+# without an entry it is reported as an external camera, and the camera app's first start failed its
+# front-camera check ("Camera LENS_FACING_FRONT verification failed", device log 2026-12-14).
+# Lens and sensor values are nominal for a 720p laptop camera (no data sheet).
+use_hardware_jpeg_decoder: true
+face_detection_input_width: 320
+camera_modules {
+  key: "04f2:b5e6" # FJ Camera (Chicony)
+  value {
+    lens_info {
+      available_focal_lengths: 1.8
+      available_apertures: 2.0
+      minimum_focus_distance: 0.3
+      optimal_focus_distance: 0.5
+    }
+    sensor_info {
+      physical_size {
+        width: 2.7
+        height: 1.52
+      }
+      pixel_array_size {
+        width: 1280
+        height: 720
+      }
+      active_array {
+        left: 0
+        top: 0
+        right: 1280
+        bottom: 720
+      }
+    }
+    enable_face_detection: true
+    facing: FACING_FRONT
+  }
+}

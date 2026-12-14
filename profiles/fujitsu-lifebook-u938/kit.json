@@ -1,0 +1,19 @@
+{
+  "profile": "fujitsu-lifebook-u938",
+  "device": "FUJITSU LIFEBOOK U938/S (Kaby Lake)",
+  "image": "googlebook-u938.img",
+  "firmware_setup": "Power on and press F2 repeatedly at the FUJITSU logo.",
+  "boot_menu": "Power on and press F12 repeatedly at the FUJITSU logo, then choose the USB stick.",
+  "secure_boot": "BIOS setup -> Security -> Secure Boot Configuration -> Secure Boot Control: Disabled.",
+  "kernel": true,
+  "notes": [
+    "REPLACEMENT KERNEL 6.18.21-gbrunch-u938 (same ACK revision as Google's kernel): i915 for Gen9.5 graphics,",
+    "built-in emulation of GFNI, SHA, VAES, VPCLMULQDQ, AVX-VNNI and AVX-IFMA (the CPU lacks all of them), AHCI, AX210, I219-LM.",
+    "Google's kernel modules are not used on this profile.",
+    "GRUB default entry admits SMBIOS vendor 'FUJITSU', product 'FMVU14003', board 'FJNB2B5'.",
+    "Not configured yet: audio routing (DRAS), the UVC camera, the fingerprint reader and the LTE modem."
+  ],
+  "status": [
+    "2026-12-13: hardware inventory from a Live USB only; Android not booted yet."
+  ]
+}

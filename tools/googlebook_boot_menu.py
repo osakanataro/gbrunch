@@ -19,6 +19,10 @@ PROFILES=[
     {'name':'Microsoft Surface Pro 7','status':'profile','vendor':'Microsoft Corporation',
      'product':'Surface Pro 7','board':'Surface Pro 7',
      'requires':['androidboot.gbrunch_kernel=gbrunch-sp7']},
+    # Kaby Lake: replacement kernel with i915 and the built-in emulation of GFNI/SHA/VAES/VPCLMULQDQ/AVX-VNNI/AVX-IFMA.
+    {'name':'FUJITSU LIFEBOOK U938/S','status':'profile','vendor':'FUJITSU',
+     'product':'FMVU14003','board':'FJNB2B5',
+     'requires':['androidboot.gbrunch_kernel=gbrunch-u938']},
 ]
 
 def admitted(cmd):

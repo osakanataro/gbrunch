@@ -380,6 +380,96 @@ on boot
    {'name':'LICENCE.ibt_firmware','target':'license','sha256':'5181b0b51efc79d5acb2c9bb92042878fdbad97a92114d4ab5e32e2b5b52fce4','bytes':2040},
   ],
  },
+ 'fujitsu-lifebook-u938':{
+  # FUJITSU LIFEBOOK U938/S (FMVU14003, board FJNB2B5): Kaby Lake i5-7300U, HD Graphics 620, SATA SSD, AX210, I219-LM,
+  # ALC255 (legacy HDA). The CPU lacks GFNI/SHA/VAES/VPCLMULQDQ/AVX-VNNI/AVX-IFMA: the replacement kernel's built-in
+  # emulation (patch 0002) covers them. The UVC camera is not configured yet.
+  'board':'FJNB2B5',
+  'kernel':True,
+  'stock_modules':False,
+  'compat_sha256':None,  # not pinned yet: the derived compat still changes (audio config pending)
+  'evidence':'Live USB inventory 2026-12-13; booted from USB 2026-12-13 to the desktop: display, backlight keys, touchpad, keyboard, Wi-Fi, Bluetooth, battery OK; speaker, headphone and internal mic OK (ALSA card id PCH); wired headset 2026-12-14: mic offered as "Wired Headset Mic" and recorded, playback starts on the headphone, unplug returns to speaker and internal mic; UVC camera as front camera: first launch, photo and 720p video OK (video recorded with sound); s2idle suspend and lid wake OK; S3 resume panicked',
+  # mem_sleep_default=s2idle: the first lid-close suspend went to S3 (deep) and the kernel panicked on resume
+  # (Caps Lock blinking, 2026-12-13); s2idle until the S3 resume is understood.
+  # The ALC255 model (alc255-dell2) is an insmod argument in oem_modules below, not a command-line option.
+  # efi_pstore.pstore_disable=0 (overrides the common =1) + kmsg_bytes: keep a panic's kernel log in a UEFI
+  # variable (16 KiB cap) for the suspend investigation; the *_panic switches turn a hang into such a panic.
+  'cmdline_append':'androidboot.gbrunch_kernel=gbrunch-u938'
+                   ' mem_sleep_default=s2idle'
+                   ' efi_pstore.pstore_disable=0 pstore.kmsg_bytes=16384 hung_task_panic=1 softlockup_panic=1'
+                   ' hardlockup_panic=1',
+  # DRAS audio (speaker, headphone jack, codec digital mic, HDMI) as on the Dragonfly/SP7; powerlog for suspend.
+  'oem_files':[('audio/hal_audio.xml','vendor_configs_file'),('audio/audio_config.xml','vendor_configs_file'),
+               ('audio/mixer_paths.xml','vendor_configs_file'),('power/powerlog.sh','vendor_configs_file'),
+               ('camera/internal_usb_camera_info.txtpb','vendor_configs_file'),('camera/media_profiles.xml','vendor_configs_file')],
+  'init_binds':[('/oem/audio/hal_audio.xml','/vendor/etc/data/hal_configs/audio_default.xml'),
+                ('/oem/audio/hal_audio.xml','/vendor/etc/data/hal_configs/audio_alc5682i_tas2563rppr.xml'),
+                ('/oem/audio/audio_config.xml','/vendor/etc/audio/sof-rt5682_alc5682ivs_tas2563/audio_config.xml'),
+                ('/oem/audio/mixer_paths.xml','/vendor/etc/audio/sof-rt5682_alc5682ivs_tas2563/mixer_paths.xml'),
+                ('/oem/audio/mixer_paths.xml','/vendor/etc/mixer_paths.xml'),
+                ('/oem/camera/internal_usb_camera_info.txtpb','/vendor/etc/camera/internal_usb_camera_info.txtpb'),
+                    ('/oem/camera/media_profiles.xml','/vendor/etc/media_profiles_camera_bbf503n3b.xml')],
+  'vendor_files':[
+   {'path':'etc/audio_config.xml','src':'vendor/etc/audio_config.xml','template':'/etc/audio_policy_configuration.xml'},
+   {'path':'etc/mixer_paths.xml','src':'vendor/etc/mixer_paths.xml','template':'/etc/audio_policy_configuration.xml'},
+   {'path':'etc/volume_curves.xml','copy_from':'/etc/audio/sof-rt5682_alc5682ivs_tas2563/volume_curves.xml',
+    'template':'/etc/audio_policy_configuration.xml'},
+   {'path':'overlay/GbrunchScrollbarOverlay.apk','src':'../hp-dragonfly-g4/vendor/overlay/GbrunchScrollbarOverlay.apk',
+    'sha256':'a6c790663bdac1b22f4677cc074b0906e22dd51d9b2624b01c718b843926281e',
+    'template':'/overlay/framework-res__ruby__auto_generated_rro_vendor.apk'},
+  ],
+  'init_append':'''
+service gbrunch.powerlog /system/bin/sh /oem/power/powerlog.sh
+    class late_start
+    capabilities SYSLOG
+    user shell
+    group shell system log readproc
+    seclabel u:r:shell:s0
+    disabled
+    oneshot
+
+# pm_debug_messages: the kernel log names each suspend step (powerlog copies those lines to Power-Logs).
+on property:sys.boot_completed=1
+    write /sys/power/pm_debug_messages 1
+    start gbrunch.powerlog
+''',
+  'policy_rules':[('shell','sysfs_thermal','dir','search,read,open,getattr'),('shell','sysfs_thermal','file','open,read,getattr'),
+                  ('shell','sysfs_thermal','lnk_file','read,getattr'),
+                  ('shell','sysfs_suspend_stats','dir','search,read,open,getattr'),
+                  ('shell','sysfs_suspend_stats','file','open,read,getattr'),('shell','sysfs_power','file','open,read,getattr'),
+                  ('shell','sysfs_wakeup','dir','search,read,open,getattr'),('shell','sysfs_wakeup','file','open,read,getattr'),
+                  ('shell','sysfs_wakeup','lnk_file','read,getattr')],
+  'logger_capture':True,
+  # Emulation counters (instructions per class since boot) and the arming line, for the cost of the missing ISA.
+  'logger_extra':'''    capture "$n-isa.txt" sh -c 'for f in /sys/module/gbrunch_avxvnni/parameters/*; do echo "${f##*/} $(cat $f)"; done; cat /proc/uptime; dmesg | grep -E "GBRUNCH|traps:" | tail -40'
+''',
+  # Only a UVC camera: Ruby's MIPI camera provider (legacy wrapper) has no HAL here, exits and is restarted every
+  # 5 s, and the first camera open waited on it and failed (device log 2026-12-14).
+  'rc_drop_imports':['import /vendor/etc/init/android.hardware.camera.provider@2.7-service-legacy-wrapper.rc'],
+  'oem_modules':[{'module':m,'stage':'early-init'} for m in ['psmouse','fujitsu_laptop']]+
+                [{'module':m,'stage':'post-fs-data'} for m in [
+                 'iwlmvm','btusb','e1000e',
+                 # Codec drivers before the controller: a codec probed before its driver is loaded binds
+                 # snd_hda_codec_generic (no ALC255 fixups or headset mic; device log 2026-12-14).
+                 'snd_hda_codec_alc269','snd_hda_codec_intelhdmi']]+
+                # insmod does not take options from the kernel command line (only modprobe does), so the model that
+                # adds the headset mic (pin 0x19) is passed here; on the command line it never took effect.
+                [{'module':'snd_hda_intel','stage':'post-fs-data','args':'model=alc255-dell2'}]+
+                [{'module':m,'stage':'post-fs-data'} for m in [
+                 'sdhci_pci',
+                 'r8152','cdc_ether','cdc_ncm','ax88179_178a','asix',
+                 'intel_pmc_core','intel_pmc_core_pltdrv','intel_rapl_msr','x86_pkg_temp_thermal',
+                 'processor_thermal_device_pci_legacy','int3400_thermal','int3403_thermal','fan','suspend_notifier']],
+  'files':[
+   {'name':'i915/kbl_dmc_ver1_04.bin','target':'initrd','sha256':'2cde41c3e5ad181423bcc3e98ff9c49f743c88f18646af4d0b3c3a9664b831a1','bytes':8840},
+   {'name':'iwlwifi-ty-a0-gf-a0-89.ucode','target':'oem','sha256':'a7b82d27b319df85143d6f42937576327f6282c1eab2cbc95dee518cb5dfd948','bytes':1677812},
+   {'name':'iwlwifi-ty-a0-gf-a0.pnvm','target':'oem','sha256':'ad3fb0f7851481f5cf6a24039b92073c1e76947757d2e8cc5b605cf616da2cbb','bytes':55052},
+   {'name':'intel/ibt-0041-0041.sfi','target':'oem','sha256':'1a73ea48292f1a75c15363944818b654fbc1692766f47dda9731feefc2900218','bytes':711580},
+   {'name':'intel/ibt-0041-0041.ddc','target':'oem','sha256':'fe272982577efdc289cfe3e8bedafca607c0b7d6c9df1aab1880e22ef930d077','bytes':9},
+   {'name':'LICENSE.i915','target':'license','sha256':'8542aeabf2761935122d693561e16766ce1bcc2b0d003204f9040b7d6d929f2e','bytes':2080},
+   {'name':'LICENCE.iwlwifi_firmware','target':'license','sha256':'16d5040c7cf851fc693b7542e20870935b99802533ea1bfd231c377a2305e5c5','bytes':2046},
+   {'name':'LICENCE.ibt_firmware','target':'license','sha256':'5181b0b51efc79d5acb2c9bb92042878fdbad97a92114d4ab5e32e2b5b52fce4','bytes':2040}],
+ },
  'hp-dragonfly-g4':{
   'board':'8B63',
   # Google's kernel and xe driver expose the plane COLOR_PIPELINE, so the HWC keeps Ruby's own colour pipeline
@@ -908,6 +998,10 @@ def main():
             replace_oem_text(tmp/'compat.ext4','/init.gbrunch.rc',HWC_LOG_GAMMA_RC,'')
         if profile.get('hwc_color_pipeline') and HWC_COLOR_PIPELINE_RC in text:
             replace_oem_text(tmp/'compat.ext4','/init.gbrunch.rc',HWC_COLOR_PIPELINE_RC,'')
+        # Imports a profile does not want (for example the MIPI camera provider on a machine with only a UVC camera).
+        for line in profile.get('rc_drop_imports',[]):
+            if line+'\n' in text:
+                replace_oem_text(tmp/'compat.ext4','/init.gbrunch.rc',line+'\n','')
         # (the real base image ships the logger; small test images do not)
         if subprocess.run(['debugfs','-R','stat /gbrunch-logger.sh',str(tmp/'compat.ext4')],capture_output=True,text=True,env=ENV).stdout:
             replace_oem_text(tmp/'compat.ext4','/gbrunch-logger.sh',LOGGER_ROTATE_ANCHOR,LOGGER_ROTATE_ANCHOR+LOGGER_ROTATE)

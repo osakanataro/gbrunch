@@ -310,13 +310,25 @@ def main():
             add(t,'etc/selinux/precompiled_sepolicy',pol,b'gbrunch placeholder: never loaded (sidecars do not match)\n')
             for n in ['plat','system_ext','product']:
                 add(t,'etc/selinux/precompiled_sepolicy.%s_sepolicy_and_mapping.sha256'%n,pol,NO_MATCH.encode())
+            # Profiles without a camera HAL, scrollbar overlay or audio XML of their own (LIFEBOOK) simply lack them.
+            def has(path):
+                d,n=path.rsplit('/',1)
+                try:return any(x==n for x,_ in ls(img,d or '/',GV))
+                except Exception:return False
+            report['odm_optional_missing']=[]
             add(t,'lib64',dmeta,label='u:object_r:vendor_file:s0');add(t,'lib64/hw',dmeta,label='u:object_r:vendor_file:s0')
-            add(t,'lib64/hw/camera.gbrunch.so',meta(img,'/lib64/hw/camera.gbrunch.so',GV),cat(img,'/lib64/hw/camera.gbrunch.so',GV))
+            if has('/lib64/hw/camera.gbrunch.so'):
+                add(t,'lib64/hw/camera.gbrunch.so',meta(img,'/lib64/hw/camera.gbrunch.so',GV),cat(img,'/lib64/hw/camera.gbrunch.so',GV))
+            else:report['odm_optional_missing'].append('/lib64/hw/camera.gbrunch.so')
             add(t,'overlay',meta(img,'/overlay',V))
-            add(t,'overlay/GbrunchScrollbarOverlay.apk',meta(img,'/overlay/GbrunchScrollbarOverlay.apk',GV),cat(img,'/overlay/GbrunchScrollbarOverlay.apk',GV))
+            if has('/overlay/GbrunchScrollbarOverlay.apk'):
+                add(t,'overlay/GbrunchScrollbarOverlay.apk',meta(img,'/overlay/GbrunchScrollbarOverlay.apk',GV),cat(img,'/overlay/GbrunchScrollbarOverlay.apk',GV))
+            else:report['odm_optional_missing'].append('/overlay/GbrunchScrollbarOverlay.apk')
             add(t,'gbrunch',dmeta,label='u:object_r:vendor_file:s0')
             add(t,'gbrunch/vendor-etc',meta(img,'/etc',V))
-            for n in ETC_XML:add(t,'gbrunch/vendor-etc/'+n,meta(img,'/etc/'+n,GV),cat(img,'/etc/'+n,GV))
+            for n in ETC_XML:
+                if has('/etc/'+n):add(t,'gbrunch/vendor-etc/'+n,meta(img,'/etc/'+n,GV),cat(img,'/etc/'+n,GV))
+                else:report['odm_optional_missing'].append('/etc/'+n)
             add(t,'gbrunch/stubs',dmeta,label='u:object_r:vendor_file:s0')
             # Firmware GBVENDOR adds to /vendor/firmware (stock vendor has none of it) -> /odm/firmware.
             stock_fw={p for p,_ in walk(img,'/firmware',V)} if any(n=='firmware' for n,_ in ls(img,'/',V)) else set()

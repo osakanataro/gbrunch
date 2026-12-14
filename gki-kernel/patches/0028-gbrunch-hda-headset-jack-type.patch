@@ -1,0 +1,105 @@
+From: GBRUNCH
+Subject: [PATCH] ALSA: hda/jack: report the headphone jack as a headset when a headset mic shares it
+
+Android finds wired headsets through the jack input device (config_useDevInputEventForAudioJack):
+SW_HEADPHONE_INSERT alone makes a headphone without a microphone, so the headset microphone is
+never offered. On codecs with a headset mic but no separate mic jack sense (for example ALC255
+with model=alc255-dell2 on the FUJITSU LIFEBOOK U938/S), the generic parser names the headset
+mic a phantom jack and gives the headphone pin's jack the type SND_JACK_HEADPHONE only. With a
+single headphone pin and a headset mic in the pin configuration, give that jack the type
+SND_JACK_HEADSET so the input device also reports SW_MICROPHONE_INSERT. The generic parser can make
+that headphone the primary output (line_out_type AUTO_PIN_HP_OUT, as on the U938), so the line-out
+pins get the same treatment.
+
+diff -urN a/sound/hda/common/jack.c b/sound/hda/common/jack.c
+--- a/sound/hda/common/jack.c	2026-12-14 13:03:16.224478737 +0900
++++ b/sound/hda/common/jack.c	2026-12-14 13:03:16.228475518 +0900
+@@ -585,7 +585,7 @@
+ 
+ static int add_jack_kctl(struct hda_codec *codec, hda_nid_t nid,
+ 			 const struct auto_pin_cfg *cfg,
+-			 const char *base_name)
++			 const char *base_name, int type)
+ {
+ 	unsigned int def_conf, conn;
+ 	char name[SNDRV_CTL_ELEM_ID_NAME_MAXLEN];
+@@ -610,7 +610,7 @@
+ 	if (phantom_jack)
+ 		/* Example final name: "Internal Mic Phantom Jack" */
+ 		strncat(name, " Phantom", sizeof(name) - strlen(name) - 1);
+-	err = snd_hda_jack_add_kctl(codec, nid, name, phantom_jack, 0, NULL);
++	err = snd_hda_jack_add_kctl(codec, nid, name, phantom_jack, type, NULL);
+ 	if (err < 0)
+ 		return err;
+ 
+@@ -628,7 +628,7 @@
+ 			   const struct auto_pin_cfg *cfg)
+ {
+ 	const hda_nid_t *p;
+-	int i, err;
++	int i, err, hp_type = 0;
+ 
+ 	for (i = 0; i < cfg->num_inputs; i++) {
+ 		/* If we have headphone mics; make sure they get the right name
+@@ -636,45 +636,52 @@
+ 		if (cfg->inputs[i].is_headphone_mic) {
+ 			if (auto_cfg_hp_outs(cfg) == 1)
+ 				err = add_jack_kctl(codec, auto_cfg_hp_pins(cfg)[0],
+-						    cfg, "Headphone Mic");
++						    cfg, "Headphone Mic", 0);
+ 			else
+ 				err = add_jack_kctl(codec, cfg->inputs[i].pin,
+-						    cfg, "Headphone Mic");
++						    cfg, "Headphone Mic", 0);
+ 		} else
+ 			err = add_jack_kctl(codec, cfg->inputs[i].pin, cfg,
+-					    NULL);
++					    NULL, 0);
+ 		if (err < 0)
+ 			return err;
+ 	}
+ 
++	for (i = 0; i < cfg->num_inputs; i++)
++		if (cfg->inputs[i].is_headset_mic)
++			hp_type = SND_JACK_HEADSET;
++	/* the generic parser may have made the headphone the primary output */
+ 	for (i = 0, p = cfg->line_out_pins; i < cfg->line_outs; i++, p++) {
+-		err = add_jack_kctl(codec, *p, cfg, NULL);
++		err = add_jack_kctl(codec, *p, cfg, NULL,
++				    cfg->line_out_type == AUTO_PIN_HP_OUT &&
++				    cfg->line_outs == 1 ? hp_type : 0);
+ 		if (err < 0)
+ 			return err;
+ 	}
+ 	for (i = 0, p = cfg->hp_pins; i < cfg->hp_outs; i++, p++) {
+ 		if (*p == *cfg->line_out_pins) /* might be duplicated */
+ 			break;
+-		err = add_jack_kctl(codec, *p, cfg, NULL);
++		err = add_jack_kctl(codec, *p, cfg, NULL,
++				    cfg->hp_outs == 1 ? hp_type : 0);
+ 		if (err < 0)
+ 			return err;
+ 	}
+ 	for (i = 0, p = cfg->speaker_pins; i < cfg->speaker_outs; i++, p++) {
+ 		if (*p == *cfg->line_out_pins) /* might be duplicated */
+ 			break;
+-		err = add_jack_kctl(codec, *p, cfg, NULL);
++		err = add_jack_kctl(codec, *p, cfg, NULL, 0);
+ 		if (err < 0)
+ 			return err;
+ 	}
+ 	for (i = 0, p = cfg->dig_out_pins; i < cfg->dig_outs; i++, p++) {
+-		err = add_jack_kctl(codec, *p, cfg, NULL);
++		err = add_jack_kctl(codec, *p, cfg, NULL, 0);
+ 		if (err < 0)
+ 			return err;
+ 	}
+-	err = add_jack_kctl(codec, cfg->dig_in_pin, cfg, NULL);
++	err = add_jack_kctl(codec, cfg->dig_in_pin, cfg, NULL, 0);
+ 	if (err < 0)
+ 		return err;
+-	err = add_jack_kctl(codec, cfg->mono_out_pin, cfg, NULL);
++	err = add_jack_kctl(codec, cfg->mono_out_pin, cfg, NULL, 0);
+ 	if (err < 0)
+ 		return err;
+ 	return 0;

@@ -1,0 +1,57 @@
+<?xml version='1.0' encoding='utf-8'?>
+<audio_config>
+	<!-- GBRUNCH fujitsu-lifebook-u938: snd_hda_intel card PCH, Realtek ALC255 (Live USB 2026-12-13, /proc/asound).
+	PCMs: 0 ALC255 Analog (speaker and headphone out, internal mic in), 3/7/8 HDMI 0-2.
+	Pins: 0x14 internal speaker, 0x21 headphone jack (input device "HDA Intel PCH Headphone"), 0x12 fixed digital
+	mic on the codec. The BIOS marks pin 0x19 unconnected (0x411111f0); snd_hda_intel.model=alc255-dell2 on the
+	kernel command line makes it the headset mic of the 3.5 mm jack (tested on the Live USB 2026-12-13). That pin
+	has no own presence detect, so Mic uses the headphone jack's input device. DRAS requires JackSwitch in a
+	Headphone section (2 = SW_HEADPHONE_INSERT, as in Ruby). -->
+	<SoundCardName>hw:PCH</SoundCardName>
+	<HiFi>
+		<Headphone>
+			<PlaybackPCM>hw:PCH,0</PlaybackPCM>
+			<JackDev>HDA Intel PCH Headphone</JackDev>
+			<JackSwitch>2</JackSwitch>
+			<DSPLatency>0</DSPLatency>
+		</Headphone>
+		<Mic>
+			<CapturePCM>hw:PCH,0</CapturePCM>
+			<JackDev>HDA Intel PCH Headphone</JackDev>
+			<CaptureChannelMap>
+				<FL>0</FL>
+				<FR>1</FR>
+			</CaptureChannelMap>
+			<IntrinsicSensitivity>-2600</IntrinsicSensitivity>
+			<DSPLatency>0</DSPLatency>
+		</Mic>
+		<InternalMic>
+			<CapturePCM>hw:PCH,0</CapturePCM>
+			<CaptureChannelMap>
+				<FL>0</FL>
+				<FR>1</FR>
+			</CaptureChannelMap>
+			<IntrinsicSensitivity>-2600</IntrinsicSensitivity>
+			<DSPLatency>0</DSPLatency>
+		</InternalMic>
+		<Speaker>
+			<PlaybackPCM>hw:PCH,0</PlaybackPCM>
+			<DSPLatency>0</DSPLatency>
+		</Speaker>
+		<HDMI1>
+			<PlaybackPCM>hw:PCH,3</PlaybackPCM>
+			<JackDev>HDA Intel PCH HDMI/DP,pcm=3</JackDev>
+			<PlaybackChannels>2</PlaybackChannels>
+		</HDMI1>
+		<HDMI2>
+			<PlaybackPCM>hw:PCH,7</PlaybackPCM>
+			<JackDev>HDA Intel PCH HDMI/DP,pcm=7</JackDev>
+			<PlaybackChannels>2</PlaybackChannels>
+		</HDMI2>
+		<HDMI3>
+			<PlaybackPCM>hw:PCH,8</PlaybackPCM>
+			<JackDev>HDA Intel PCH HDMI/DP,pcm=8</JackDev>
+			<PlaybackChannels>2</PlaybackChannels>
+		</HDMI3>
+	</HiFi>
+</audio_config>
