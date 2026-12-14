@@ -30,6 +30,7 @@ for m in $(cat /modules/order); do
 done
 [ -e /dev/ashmem ] && echo "ASHMEM device present" || echo "ASHMEM device absent (memfd shim expected)"
 if [ -x /vnni_test ]; then /vnni_test; echo "vnni_test exit $?"; fi
+if [ -x /isa_test ]; then EMULATION=1 /isa_test; echo "isa_test exit $?"; fi
 if [ -x /ashmem_test ]; then /ashmem_test; echo "ashmem_test exit $?"; fi
 if [ -x /suspend_notifier_test ] && [ -e /sys/class/misc/suspend_notifier ]; then /suspend_notifier_test; echo "suspend_notifier_test exit $?"; fi
 echo "EMULATED $(cat /sys/module/gbrunch_avxvnni/parameters/emulated 2>/dev/null) DECLINED $(cat /sys/module/gbrunch_avxvnni/parameters/declined 2>/dev/null)"
@@ -60,6 +61,11 @@ def main():
             r=subprocess.run(['gcc','-O2','-static','-mavx2','-mavxvnni','-o',str(w/'vnni_test'),str(test_src)],capture_output=True,text=True)
             if r.returncode==0:vnni=(w/'vnni_test').read_bytes();entries.append(('vnni_test',0o100755,vnni))
             else:print('WARNING: gcc cannot build the AVX-VNNI test; skipping it',file=sys.stderr)
+        isa=None
+        if shutil.which('gcc'):
+            r=subprocess.run(['gcc','-O2','-static','-maes','-mpclmul','-mavx2','-o',str(w/'isa_test'),str(ROOT/'gki-modules/gbrunch-avxvnni/test/isa_test.c')],capture_output=True,text=True)
+            if r.returncode==0:isa=(w/'isa_test').read_bytes();entries.append(('isa_test',0o100755,isa))
+            else:print('WARNING: gcc cannot build the ISA emulation test; skipping it',file=sys.stderr)
         ashmem=None
         if shutil.which('gcc'):
             r=subprocess.run(['gcc','-O2','-static','-o',str(w/'ashmem_test'),str(ROOT/'gki-kernel/test/ashmem_memfd_test.c')],capture_output=True,text=True)
@@ -80,10 +86,11 @@ def main():
     counters=re.search(r'^EMULATED (\d*) DECLINED (\d*)',log,re.M)
     report={'kernel_sha256':spec['kernel_sha256'],'release':spec['release'],'cpu':a.cpu,'command':cmd,
             'uname':(re.search(r'GBRUNCH-QEMU: (\S+)',log) or [None,None])[1],
-            'armed':bool(re.search(r'GBRUNCH: AVX-VNNI emulation armed',log)),
+            'armed':bool(re.search(r'GBRUNCH: (AVX-VNNI|ISA) emulation armed',log)),
             'modules_requested':names,'closure':[m['file'] for m in closure],'insmod':insmod,
             'ashmem_device':'ASHMEM device present' in log,
             'vnni_test':None if vnni is None else ('PASSED' if 'vnni_test PASSED' in log else 'FAILED'),
+            'isa_test':None if isa is None else ('PASSED' if 'isa_test PASSED' in log else 'FAILED'),
             'ashmem_test':None if ashmem is None else ('PASSED' if 'ashmem_memfd_test PASSED' in log else 'FAILED'),
             'suspend_notifier_test':None if sn is None else ('PASSED' if 'suspend_notifier_test PASSED' in log and 'Timed out waiting' not in log else 'FAILED'),
             'emulated':int(counters.group(1) or 0) if counters else None,'declined':int(counters.group(2) or 0) if counters else None,
@@ -91,9 +98,9 @@ def main():
     allowed={n.replace('-','_')+'.ko' for n in a.allow_nodev}|{n+'.ko' for n in a.allow_nodev}
     report['allowed_failures']=sorted(f for f,v in insmod.items() if v!='OK' and f in allowed)
     report['passed']=(report['completed'] and report['uname']==spec['release'] and report['armed'] and bool(insmod) and all(v=='OK' or f in allowed for f,v in insmod.items())
-                      and set(insmod)==set(report['closure']) and report['vnni_test'] in ('PASSED',None) and report['ashmem_test'] in ('PASSED',None) and report['suspend_notifier_test'] in ('PASSED',None) and (vnni is None or bool(report['emulated'])))
+                      and set(insmod)==set(report['closure']) and report['vnni_test'] in ('PASSED',None) and report['isa_test'] in ('PASSED',None) and report['ashmem_test'] in ('PASSED',None) and report['suspend_notifier_test'] in ('PASSED',None) and (vnni is None or bool(report['emulated'])))
     a.out.write_text(json.dumps(report,indent=2)+'\n')
-    print(json.dumps({k:report[k] for k in ['passed','uname','armed','ashmem_device','vnni_test','ashmem_test','suspend_notifier_test','emulated','declined','allowed_failures']}|{'insmod_ok':sum(v=='OK' for v in insmod.values()),'insmod_fail':sorted(f for f,v in insmod.items() if v!='OK')},indent=1))
+    print(json.dumps({k:report[k] for k in ['passed','uname','armed','ashmem_device','vnni_test','isa_test','ashmem_test','suspend_notifier_test','emulated','declined','allowed_failures']}|{'insmod_ok':sum(v=='OK' for v in insmod.values()),'insmod_fail':sorted(f for f,v in insmod.items() if v!='OK')},indent=1))
     if not report['passed']:raise SystemExit(1)
 
 if __name__=='__main__':main()
