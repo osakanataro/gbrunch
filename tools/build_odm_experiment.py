@@ -99,6 +99,42 @@ AB_RC=(
     '    setenv GB_MNT /oem/gbboot\n    setenv GB_LOG /oem/gbboot/slotsync.log\n    disabled\n    oneshot\n    shutdown critical\n\n'
     'on shutdown\n    exec_start gbrunch.slotsync_last\n\n')
 
+# Profiles with 'sha_less_libcrypto' (CPUs without the SHA extensions): SHA-NI-free libcrypto copies in GBRUNCH
+# /crypto, bound over the image's own by /oem/crypto/gbrunch-shafix.sh, which checks each target's hash first.
+SHAFIX_TYPES=b"""
+;; gbrunch: domain of /oem/crypto/gbrunch-shafix.sh
+(type gbrunch_shafix)
+(roletype r gbrunch_shafix)
+(typeattributeset domain (gbrunch_shafix))
+"""
+SHAFIX_RULES=[('init','gbrunch_shafix','process','transition,rlimitinh,siginh,noatsecure'),
+              ('gbrunch_shafix','shell_exec','file','entrypoint,read,open,execute,map,getattr'),
+              ('gbrunch_shafix','toolbox_exec','file','read,open,execute,execute_no_trans,map,getattr'),
+              ('gbrunch_shafix','system_file','file','read,open,execute,execute_no_trans,map,getattr'),
+              ('gbrunch_shafix','vendor_file','dir','search,getattr,read,open'),
+              ('gbrunch_shafix','vendor_file','file','read,open,getattr,map'),
+              ('gbrunch_shafix','system_lib_file','dir','search,getattr'),
+              ('gbrunch_shafix','system_lib_file','file','read,open,getattr,map,mounton'),
+              ('gbrunch_shafix','apex_mnt_dir','dir','search,getattr'),
+              ('gbrunch_shafix','kmsg_device','chr_file','write,open,getattr'),
+              ('gbrunch_shafix','gbrunch_shafix','capability','sys_admin')]
+SHAFIX_RC=('service gbrunch.shafix /system/bin/sh /oem/crypto/gbrunch-shafix.sh\n'
+           '    user root\n    group root\n    seclabel u:r:gbrunch_shafix:s0\n    disabled\n    oneshot\n\n'
+           # After init.rc's post-fs-data (APEXes are active then), before zygote-start.
+           'on post-fs-data\n    exec_start gbrunch.shafix\n\n')
+
+def apex_payload_offset(apex):
+    """Offset of the stored apex_payload.img inside an APEX zip (apexd mounts it there)."""
+    import zipfile
+    with zipfile.ZipFile(apex) as z:
+        i=z.getinfo('apex_payload.img')
+        if i.compress_type!=zipfile.ZIP_STORED:raise SystemExit(apex+': apex_payload.img is compressed')
+    with open(apex,'rb') as f:
+        f.seek(i.header_offset);h=f.read(30)
+        assert h[:4]==b'PK\x03\x04'
+        n,e=struct.unpack_from('<HH',h,26)
+    return i.header_offset+30+n+e
+
 def ab_grub_cfg(s,kernel=None):
     """grub.cfg: new default entry boots the active slot from GBBOOT (falls back to the legacy EFI kernel).
     kernel: a profile's replacement kernel on the EFI partition (e.g. /EFI/GBRUNCH/kernel). Every slot then boots it
@@ -260,11 +296,15 @@ def main():
     except ValueError:pass
     rules+=EXTRA_RULES
     if a.ab:rules+=AB_RULES
+    prof=json.loads(next(a.assets.glob('profile-*.json')).read_text()) if list(a.assets.glob('profile-*.json')) else {}
+    shafix=prof.get('sha_less_libcrypto',[])
+    if shafix:rules+=SHAFIX_RULES
     for r in rules:assert len(r)==4 and all(re.fullmatch(r'[a-z0-9_,]+',x) for x in r),r
     google_odm_cil=cat(img,'/odm/etc/selinux/odm_sepolicy.cil',V)
     cil=google_odm_cil+b'\n;; gbrunch odm experiment (tools/build_odm_experiment.py)\n'+''.join(
         '(allow %s %s (%s (%s)))\n'%(s,t,c,' '.join(p.split(','))) for s,t,c,p in rules).encode()
     if a.ab:cil=cil.replace(b'\n;; gbrunch odm experiment',AB_TYPES+b'\n;; gbrunch odm experiment',1)
+    if shafix:cil=cil.replace(b'\n;; gbrunch odm experiment',SHAFIX_TYPES+b'\n;; gbrunch odm experiment',1)
     report['policy_rules']=len(rules)
     with tempfile.TemporaryDirectory(prefix='gbrunch-odm-',dir=a.output.parent) as td:
         w=pathlib.Path(td)
@@ -358,6 +398,26 @@ def main():
             '    seclabel u:r:shell:s0\n    disabled\n    oneshot\n\non property:sys.boot_completed=1\n    start gbrunch.odmcheck\n\n'
             'service gbrunch.skipsetup ')
         (w/'odmcheck.sh').write_text(CHECK);ppa.add_oem_file(compat,w/'odmcheck.sh','/odmcheck.sh','vendor_configs_file')
+        if shafix:
+            ppa.add_oem_file(compat,T.parent/'profiles/common/oem/crypto/gbrunch-shafix.sh','/crypto/gbrunch-shafix.sh','vendor_file')
+            lines=[];report['sha_less_libcrypto']=[]
+            for i,e in enumerate(shafix):
+                src=w/('crypto-src-%d.so'%i);dst=w/('crypto-%d.so'%i);rep=w/('crypto-%d.json'%i)
+                off=lp[e['partition']]['offset']
+                if e.get('apex'):
+                    ap=w/'x.apex';ap.write_bytes(cat(img,e['apex'],off))
+                    src.write_bytes(cat(ap,e['path'],apex_payload_offset(str(ap))));ap.unlink()
+                else:src.write_bytes(cat(img,e['path'],off))
+                run(sys.executable,T/'sha_less_libcrypto.py',src,dst,'--report',rep,stdout=subprocess.DEVNULL)
+                r=json.loads(rep.read_text())
+                name='/crypto/%s-libcrypto.so'%(e['apex'].split('/')[-1].split('.')[-2] if e.get('apex') else 'system')
+                ppa.add_oem_file(compat,dst,name,'system_lib_file')
+                lines.append('%s %s /oem%s %s\n'%(e['target'],r['src_sha256'],name,r['dst_sha256']))
+                report['sha_less_libcrypto'].append({'target':e['target'],'src_sha256':r['src_sha256'],'dst_sha256':r['dst_sha256'],
+                                                    'patched':r['patched']})
+            (w/'targets').write_text('# target original-sha256 replacement replacement-sha256 (gbrunch-shafix.sh)\n'+''.join(lines))
+            ppa.add_oem_file(compat,w/'targets','/crypto/targets','vendor_file')
+            ppa.replace_oem_text(compat,'/init.gbrunch.rc','service gbrunch.skipsetup ',SHAFIX_RC+'service gbrunch.skipsetup ')
         run('e2fsck','-fn',compat,stdout=subprocess.DEVNULL)
         # 5. initrd: first-stage fstab with the stock vendor and /odm from the GBVENDOR partition.
         fstab=(a.assets/'fstab.android-desktop').read_text()

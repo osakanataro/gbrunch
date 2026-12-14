@@ -388,7 +388,7 @@ on boot
   'kernel':True,
   'stock_modules':False,
   'compat_sha256':None,  # not pinned yet: the derived compat still changes (audio config pending)
-  'evidence':'Live USB inventory 2026-12-13; booted from USB 2026-12-13 to the desktop: display, backlight keys, touchpad, keyboard, Wi-Fi, Bluetooth, battery OK; speaker, headphone and internal mic OK (ALSA card id PCH); wired headset 2026-12-14: mic offered as "Wired Headset Mic" and recorded, playback starts on the headphone, unplug returns to speaker and internal mic; UVC camera as front camera: first launch, photo and 720p video OK (video recorded with sound); s2idle suspend and lid wake OK; S3 resume panicked',
+  'evidence':'Live USB inventory 2026-12-13; booted from USB 2026-12-13 to the desktop: display, backlight keys, touchpad, keyboard, Wi-Fi, Bluetooth, battery OK; speaker, headphone and internal mic OK (ALSA card id PCH); wired headset 2026-12-14: mic offered as "Wired Headset Mic" and recorded, playback starts on the headphone, unplug returns to speaker and internal mic; UVC camera as front camera: first launch, photo and 720p video OK (video recorded with sound); SHA-NI-free libcrypto (system, conscrypt) bound at boot 2026-12-15: emulated instructions in the first log snapshot 526M -> 44M (SHA 444M -> 29M), fan stops when idle; s2idle suspend and lid wake OK; S3 resume panicked',
   # mem_sleep_default=s2idle: the first lid-close suspend went to S3 (deep) and the kernel panicked on resume
   # (Caps Lock blinking, 2026-12-13); s2idle until the S3 resume is understood.
   # The ALC255 model (alc255-dell2) is an insmod argument in oem_modules below, not a command-line option.
@@ -446,6 +446,12 @@ on property:sys.boot_completed=1
   # Only a UVC camera: Ruby's MIPI camera provider (legacy wrapper) has no HAL here, exits and is restarted every
   # 5 s, and the first camera open waited on it and failed (device log 2026-12-14).
   'rc_drop_imports':['import /vendor/etc/init/android.hardware.camera.provider@2.7-service-legacy-wrapper.rc'],
+  # Kaby Lake has no SHA extensions; BoringSSL here calls its SHA-NI block functions unconditionally, and the kernel
+  # emulation of sha1rnds4/sha256rnds2 kept a CPU busy while the Play Store verified downloads (2026-12-14). The A/B
+  # build binds SSSE3 copies over these at boot, only while each target is still the file the copy was made from.
+  'sha_less_libcrypto':[{'target':'/system/lib64/libcrypto.so','partition':'system_a','path':'/system/lib64/libcrypto.so'},
+                        {'target':'/apex/com.android.conscrypt/lib64/libcrypto.so','partition':'system_a',
+                         'apex':'/system/apex/com.google.android.conscrypt.apex','path':'/lib64/libcrypto.so'}],
   'oem_modules':[{'module':m,'stage':'early-init'} for m in ['psmouse','fujitsu_laptop']]+
                 [{'module':m,'stage':'post-fs-data'} for m in [
                  'iwlmvm','btusb','e1000e',
@@ -1060,6 +1066,8 @@ def main():
                 'evidence':profile['evidence'],'source':SOURCE,'source_kit_compat_sha256':manifest['files']['compat.ext4'],
                 'files':[{k:e[k] for k in ['name','target','sha256','bytes']} for e,_ in fetched],
                 'oem_modules':[{'file':m['file'],'sha256':m['sha256'],'stage':m['stage']} for m in mods if 'stock' not in m]}
+        # Libraries build_odm_experiment.py replaces by SHA-NI-free copies (tools/sha_less_libcrypto.py).
+        if profile.get('sha_less_libcrypto'):record['sha_less_libcrypto']=profile['sha_less_libcrypto']
         if kspec:record['kernel']={'release':kspec['release'],'sha256':kspec['kernel_sha256'],'source_commit':kspec['source_commit'],'patches':kspec['patches']}
         (tmp/('profile-'+a.profile+'.json')).write_text(json.dumps(record,indent=2)+'\n')
         files={}
