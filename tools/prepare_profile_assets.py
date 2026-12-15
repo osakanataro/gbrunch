@@ -457,7 +457,13 @@ on property:sys.boot_completed=1
                        [{'target':'/apex/com.android.%s/lib64/%s'%(m,l),'partition':'system_a',
                          'apex':'/system/apex/com.google.android.%s.apex'%m,'path':'/lib64/'+l}
                         for m,l in [('conscrypt','libcrypto.so'),('tethering','libcrypto.so'),('bt','libcrypto.so'),
-                                    ('tethering','libcrypto_httpengine.so')]],
+                                    ('tethering','libcrypto_httpengine.so')]]+
+  # libz (Chromium zlib, AVX-VNNI baseline): adler32_z's SIMD gate ignores AVX-VNNI, so every adler32 of 64 bytes or
+  # more ran {vex} vpdpwssd through the emulation: 115M of the 119M VNNI traps in the first 10 minutes, at boot and
+  # while installing apps. tools/libz_scalar_adler.py sends it to its scalar loop; device-tested 2026-12-15 (VNNI
+  # 119M -> 0.3M). The vendor copy is labelled same_process_hal_file, which shafix may not mount on.
+                       [{'target':'/system/lib64/libz.so','partition':'system_a','path':'/system/lib64/libz.so',
+                         'tool':'libz_scalar_adler'}],
   'oem_modules':[{'module':m,'stage':'early-init'} for m in ['psmouse','fujitsu_laptop']]+
                 [{'module':m,'stage':'post-fs-data'} for m in [
                  'iwlmvm','btusb','e1000e',

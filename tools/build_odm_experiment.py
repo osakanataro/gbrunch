@@ -411,7 +411,7 @@ def main():
                 key=sha(src)
                 if key in made:r,name=made[key]  # APEXes carry byte-identical copies: bind the same replacement
                 else:
-                    run(sys.executable,T/'sha_less_libcrypto.py',src,dst,'--report',rep,stdout=subprocess.DEVNULL)
+                    run(sys.executable,T/(e.get('tool','sha_less_libcrypto')+'.py'),src,dst,'--report',rep,stdout=subprocess.DEVNULL)
                     r=json.loads(rep.read_text())
                     lib=e['path'].split('/')[-1]
                     name='/crypto/%s-%s'%(e['apex'].split('/')[-1].split('.')[-2] if e.get('apex') else 'system',lib)
@@ -419,7 +419,7 @@ def main():
                     ppa.add_oem_file(compat,dst,name,'system_lib_file');made[key]=(r,name)
                 lines.append('%s %s /oem%s %s\n'%(e['target'],r['src_sha256'],name,r['dst_sha256']))
                 report['sha_less_libcrypto'].append({'target':e['target'],'src_sha256':r['src_sha256'],'dst_sha256':r['dst_sha256'],
-                                                    'patched':r['patched']})
+                                                    'patched':r.get('patched',r.get('gate_je'))})
             (w/'targets').write_text('# target original-sha256 replacement replacement-sha256 (gbrunch-shafix.sh)\n'+''.join(lines))
             ppa.add_oem_file(compat,w/'targets','/crypto/targets','vendor_file')
             ppa.replace_oem_text(compat,'/init.gbrunch.rc','service gbrunch.skipsetup ',SHAFIX_RC+'service gbrunch.skipsetup ')
