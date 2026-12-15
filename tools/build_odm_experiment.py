@@ -99,8 +99,11 @@ AB_RC=(
     '    setenv GB_MNT /oem/gbboot\n    setenv GB_LOG /oem/gbboot/slotsync.log\n    disabled\n    oneshot\n    shutdown critical\n\n'
     'on shutdown\n    exec_start gbrunch.slotsync_last\n\n')
 
-# Profiles with 'sha_less_libcrypto' (CPUs without the SHA extensions): SHA-NI-free libcrypto copies in GBRUNCH
-# /crypto, bound over the image's own by /oem/crypto/gbrunch-shafix.sh, which checks each target's hash first.
+# Profiles with 'sha_less_libcrypto' (CPUs without SHA, VAES or AVX-VNNI): patched libcrypto/libz copies in GBRUNCH
+# /crypto, bound over the image's own by /oem/crypto/gbrunch-shafix.sh, which checks each target's hash first. It runs
+# at early-init (from /oem/crypto/shafix-early.rc, imported right after init.rc so that it follows apexd-bootstrap) for
+# the /system targets, and at post-fs-data for the /apex ones. The on-device check uses MD5 (the build verifies the
+# SHA-256): sha256sum goes through the original libcrypto, whose SHA-NI code the kernel emulated for 11 s at early-init.
 SHAFIX_TYPES=b"""
 ;; gbrunch: domain of /oem/crypto/gbrunch-shafix.sh
 (type gbrunch_shafix)
@@ -120,8 +123,14 @@ SHAFIX_RULES=[('init','gbrunch_shafix','process','transition,rlimitinh,siginh,no
               ('gbrunch_shafix','gbrunch_shafix','capability','sys_admin')]
 SHAFIX_RC=('service gbrunch.shafix /system/bin/sh /oem/crypto/gbrunch-shafix.sh\n'
            '    user root\n    group root\n    seclabel u:r:gbrunch_shafix:s0\n    disabled\n    oneshot\n\n'
+           'service gbrunch.shafix_early /system/bin/sh /oem/crypto/gbrunch-shafix.sh early\n'
+           '    user root\n    group root\n    seclabel u:r:gbrunch_shafix:s0\n    disabled\n    oneshot\n\n'
            # After init.rc's post-fs-data (APEXes are active then), before zygote-start.
            'on post-fs-data\n    exec_start gbrunch.shafix\n\n')
+# Its early-init action must follow init.rc's (apexd-bootstrap provides the bionic /system/bin/sh needs), and
+# init.gbrunch.rc's own early-init runs first: a file imported right after init.rc comes after it.
+SHAFIX_EARLY_RC='on early-init\n    exec_start gbrunch.shafix_early\n'
+SHAFIX_IMPORT_ANCHOR='import /system/etc/init/hw/init.rc\n'
 
 def apex_payload_offset(apex):
     """Offset of the stored apex_payload.img inside an APEX zip (apexd mounts it there)."""
@@ -195,6 +204,7 @@ echo "== done"
 
 def run(*a,**k):return subprocess.run([str(x) for x in a],check=True,**k)
 def sha(p):return hashlib.file_digest(open(p,'rb'),'sha256').hexdigest()
+def md5(p):return hashlib.file_digest(open(p,'rb'),'md5').hexdigest()
 
 GBBOOT_GUID='4ab7c004-7400-4bab-b412-43cbd52b9fb1'   # next to dualboot_installer.SOURCE_GUIDS
 BASIC_DATA='EBD0A0A2-B9E5-4433-87C0-68B6B72699C7'
@@ -408,21 +418,25 @@ def main():
                     ap=w/'x.apex';ap.write_bytes(cat(img,e['apex'],off))
                     src.write_bytes(cat(ap,e['path'],apex_payload_offset(str(ap))));ap.unlink()
                 else:src.write_bytes(cat(img,e['path'],off))
-                key=sha(src)
-                if key in made:r,name=made[key]  # APEXes carry byte-identical copies: bind the same replacement
+                key=(sha(src),e.get('label','system_lib_file'))
+                if key in made:r,name,dmd5=made[key]  # APEXes carry byte-identical copies: bind the same replacement
                 else:
                     run(sys.executable,T/(e.get('tool','sha_less_libcrypto')+'.py'),src,dst,'--report',rep,stdout=subprocess.DEVNULL)
                     r=json.loads(rep.read_text())
                     lib=e['path'].split('/')[-1]
-                    name='/crypto/%s-%s'%(e['apex'].split('/')[-1].split('.')[-2] if e.get('apex') else 'system',lib)
-                    assert name not in [n for _,n in made.values()],name
-                    ppa.add_oem_file(compat,dst,name,'system_lib_file');made[key]=(r,name)
-                lines.append('%s %s /oem%s %s\n'%(e['target'],r['src_sha256'],name,r['dst_sha256']))
+                    name='/crypto/%s-%s'%(e['apex'].split('/')[-1].split('.')[-2] if e.get('apex') else e['partition'].split('_')[0],lib)
+                    assert name not in [v[1] for v in made.values()],name
+                    ppa.add_oem_file(compat,dst,name,e.get('label','system_lib_file'));dmd5=md5(dst);made[key]=(r,name,dmd5)
+                assert r['src_sha256']==sha(src)
+                lines.append('%s %s /oem%s %s\n'%(e['target'],md5(src),name,dmd5))
                 report['sha_less_libcrypto'].append({'target':e['target'],'src_sha256':r['src_sha256'],'dst_sha256':r['dst_sha256'],
                                                     'patched':r.get('patched',r.get('gate_je'))})
-            (w/'targets').write_text('# target original-sha256 replacement replacement-sha256 (gbrunch-shafix.sh)\n'+''.join(lines))
+            (w/'targets').write_text('# target original-md5 replacement replacement-md5 (gbrunch-shafix.sh)\n'+''.join(lines))
             ppa.add_oem_file(compat,w/'targets','/crypto/targets','vendor_file')
             ppa.replace_oem_text(compat,'/init.gbrunch.rc','service gbrunch.skipsetup ',SHAFIX_RC+'service gbrunch.skipsetup ')
+            (w/'shafix-early.rc').write_text(SHAFIX_EARLY_RC)
+            ppa.add_oem_file(compat,w/'shafix-early.rc','/crypto/shafix-early.rc','vendor_file')
+            ppa.replace_oem_text(compat,'/init.gbrunch.rc',SHAFIX_IMPORT_ANCHOR,SHAFIX_IMPORT_ANCHOR+'import /oem/crypto/shafix-early.rc\n')
         run('e2fsck','-fn',compat,stdout=subprocess.DEVNULL)
         # 5. initrd: first-stage fstab with the stock vendor and /odm from the GBVENDOR partition.
         fstab=(a.assets/'fstab.android-desktop').read_text()
