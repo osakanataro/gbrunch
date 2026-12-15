@@ -446,12 +446,18 @@ on property:sys.boot_completed=1
   # Only a UVC camera: Ruby's MIPI camera provider (legacy wrapper) has no HAL here, exits and is restarted every
   # 5 s, and the first camera open waited on it and failed (device log 2026-12-14).
   'rc_drop_imports':['import /vendor/etc/init/android.hardware.camera.provider@2.7-service-legacy-wrapper.rc'],
-  # Kaby Lake has no SHA extensions; BoringSSL here calls its SHA-NI block functions unconditionally, and the kernel
-  # emulation of sha1rnds4/sha256rnds2 kept a CPU busy while the Play Store verified downloads (2026-12-14). The A/B
-  # build binds SSSE3 copies over these at boot, only while each target is still the file the copy was made from.
-  'sha_less_libcrypto':[{'target':'/system/lib64/libcrypto.so','partition':'system_a','path':'/system/lib64/libcrypto.so'},
-                        {'target':'/apex/com.android.conscrypt/lib64/libcrypto.so','partition':'system_a',
-                         'apex':'/system/apex/com.google.android.conscrypt.apex','path':'/lib64/libcrypto.so'}],
+  # Kaby Lake has no SHA, VAES or VPCLMULQDQ; BoringSSL here calls its SHA-NI block functions and its VAES/VPCLMULQDQ
+  # AES-GCM unconditionally, and the kernel emulation kept a CPU busy while the Play Store verified and downloaded
+  # (2026-12-14/15). The A/B build binds SSSE3/AES-NI copies over these at boot, only while each target is still the
+  # file the copy was made from. The tethering APEX's libcrypto_httpengine.so is HttpEngine (Cronet), which zygote
+  # preloads: device-tested 2026-12-15 with VAES emulation down from 145M to 25k in the first 10 minutes. The other
+  # APEX copies (wifi, adbd, configinfrastructure, ondevicepersonalization) are labelled system_file, which the
+  # shafix domain may not mount on.
+  'sha_less_libcrypto':[{'target':'/system/lib64/libcrypto.so','partition':'system_a','path':'/system/lib64/libcrypto.so'}]+
+                       [{'target':'/apex/com.android.%s/lib64/%s'%(m,l),'partition':'system_a',
+                         'apex':'/system/apex/com.google.android.%s.apex'%m,'path':'/lib64/'+l}
+                        for m,l in [('conscrypt','libcrypto.so'),('tethering','libcrypto.so'),('bt','libcrypto.so'),
+                                    ('tethering','libcrypto_httpengine.so')]],
   'oem_modules':[{'module':m,'stage':'early-init'} for m in ['psmouse','fujitsu_laptop']]+
                 [{'module':m,'stage':'post-fs-data'} for m in [
                  'iwlmvm','btusb','e1000e',

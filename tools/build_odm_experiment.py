@@ -400,7 +400,7 @@ def main():
         (w/'odmcheck.sh').write_text(CHECK);ppa.add_oem_file(compat,w/'odmcheck.sh','/odmcheck.sh','vendor_configs_file')
         if shafix:
             ppa.add_oem_file(compat,T.parent/'profiles/common/oem/crypto/gbrunch-shafix.sh','/crypto/gbrunch-shafix.sh','vendor_file')
-            lines=[];report['sha_less_libcrypto']=[]
+            lines=[];report['sha_less_libcrypto']=[];made={}
             for i,e in enumerate(shafix):
                 src=w/('crypto-src-%d.so'%i);dst=w/('crypto-%d.so'%i);rep=w/('crypto-%d.json'%i)
                 off=lp[e['partition']]['offset']
@@ -408,10 +408,15 @@ def main():
                     ap=w/'x.apex';ap.write_bytes(cat(img,e['apex'],off))
                     src.write_bytes(cat(ap,e['path'],apex_payload_offset(str(ap))));ap.unlink()
                 else:src.write_bytes(cat(img,e['path'],off))
-                run(sys.executable,T/'sha_less_libcrypto.py',src,dst,'--report',rep,stdout=subprocess.DEVNULL)
-                r=json.loads(rep.read_text())
-                name='/crypto/%s-libcrypto.so'%(e['apex'].split('/')[-1].split('.')[-2] if e.get('apex') else 'system')
-                ppa.add_oem_file(compat,dst,name,'system_lib_file')
+                key=sha(src)
+                if key in made:r,name=made[key]  # APEXes carry byte-identical copies: bind the same replacement
+                else:
+                    run(sys.executable,T/'sha_less_libcrypto.py',src,dst,'--report',rep,stdout=subprocess.DEVNULL)
+                    r=json.loads(rep.read_text())
+                    lib=e['path'].split('/')[-1]
+                    name='/crypto/%s-%s'%(e['apex'].split('/')[-1].split('.')[-2] if e.get('apex') else 'system',lib)
+                    assert name not in [n for _,n in made.values()],name
+                    ppa.add_oem_file(compat,dst,name,'system_lib_file');made[key]=(r,name)
                 lines.append('%s %s /oem%s %s\n'%(e['target'],r['src_sha256'],name,r['dst_sha256']))
                 report['sha_less_libcrypto'].append({'target':e['target'],'src_sha256':r['src_sha256'],'dst_sha256':r['dst_sha256'],
                                                     'patched':r['patched']})
