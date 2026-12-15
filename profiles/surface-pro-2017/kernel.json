@@ -1,0 +1,45 @@
+{
+  "release_suffix": "-gbrunch-sp2017",
+  "fragments": [
+    "gki-kernel/common.config",
+    "profiles/surface-pro-2017/kernel.config"
+  ],
+  "patches": [
+    "gki-kernel/patches/0001-mm-memfd-ashmem-shim.patch",
+    "gki-kernel/patches/0002-x86-gbrunch-avxvnni-builtin.patch",
+    "gki-kernel/patches/0003-linux-surface-surface-sam.patch",
+    "gki-kernel/patches/0004-linux-surface-surface-button.patch",
+    "gki-kernel/patches/0005-linux-surface-surface-gpe.patch",
+    "gki-kernel/patches/0006-linux-surface-ipts-ack-6.18.patch",
+    "gki-kernel/patches/0025-gbrunch-suspend-notifier.patch",
+    "gki-kernel/patches/0027-gbrunch-ipts-idle-poll-interval.patch",
+    "gki-kernel/patches/0028-gbrunch-hda-headset-jack-type.patch",
+    "gki-kernel/patches/0029-gbrunch-mwifiex-wlan-ifname.patch",
+    "gki-kernel/patches/0030-gbrunch-ipts-clear-mem-window.patch",
+    "gki-kernel/patches/0031-gbrunch-ipts-32bit-dma.patch"
+  ],
+  "ramdisk_modules": [
+    "i915"
+  ],
+  "required": {
+    "RUST": "n",
+    "MEMFD_ASHMEM_SHIM": "y",
+    "GBRUNCH_AVXVNNI_EMU": "y",
+    "ANDROID_BINDER_IPC": "y",
+    "DMABUF_HEAPS_SYSTEM": "y",
+    "DRM_I915": "m",
+    "BLK_DEV_NVME": "y",
+    "SURFACE_AGGREGATOR": "m",
+    "SURFACE_ACPI_NOTIFY": "m",
+    "SURFACE_PRO3_BUTTON": "m",
+    "MWIFIEX_PCIE": "m",
+    "SND_HDA_INTEL": "m",
+    "SND_HDA_CODEC_REALTEK": "m",
+    "HID_IPTS": "m",
+    "SERIAL_8250_RUNTIME_UARTS": "4",
+    "INTEL_PMC_CORE": "m",
+    "INTEL_RAPL": "m",
+    "GBRUNCH_SUSPEND_NOTIFIER": "m",
+    "SERIAL_8250_DW": "y"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "profile": "surface-pro-2017",
+  "device": "Microsoft Surface Pro (5th generation, 2017; Kaby Lake)",
+  "image": "googlebook-sp2017.img",
+  "firmware_setup": "Hold Volume Up and press Power; release Volume Up at the Surface logo.",
+  "boot_menu": "Hold Volume Down and press Power to boot from USB, or change the boot order in the UEFI setup.",
+  "secure_boot": "UEFI setup -> Security -> Secure Boot: Disabled.",
+  "kernel": true,
+  "notes": [
+    "REPLACEMENT KERNEL 6.18.21-gbrunch-sp2017 (same ACK revision as Google's kernel): i915 for Gen9.5 graphics,",
+    "built-in emulation of GFNI, SHA, VAES, VPCLMULQDQ, AVX-VNNI and AVX-IFMA (the CPU lacks all of them),",
+    "Surface Aggregator Module, IPTS touch/pen with iptsd, Marvell 88W8897 Wi-Fi, ALC298 HDA audio.",
+    "Google's kernel modules are not used on this profile.",
+    "GRUB default entry admits SMBIOS vendor 'Microsoft Corporation', product 'Surface Pro', board 'Surface Pro'.",
+    "Not configured: the IPU3 cameras and the sensor hub (rotation)."
+  ],
+  "status": [
+    "2026-12-15: hardware inventory from a Live USB only; Android not booted yet."
+  ]
+}

@@ -1,0 +1,8 @@
+<!-- GBRUNCH surface-pro-2017: bind-mounted over /vendor/etc/data/hal_configs/audio_*.xml.
+     The ALSA card is the legacy snd_hda_intel card "HDA Intel PCH" (id PCH: Realtek ALC298 and Kaby Lake HDMI;
+     no DSP, snd_intel_dspcfg.dsp_driver=1). The config directory keeps Ruby's name because only files, not
+     directories, can be bind-mounted into /vendor; its audio_config.xml and mixer_paths.xml are replaced. -->
+<AudioConfiguration>
+  <soundcard>PCH</soundcard>
+  <audio-config-dir>sof-rt5682_alc5682ivs_tas2563</audio-config-dir>
+</AudioConfiguration>

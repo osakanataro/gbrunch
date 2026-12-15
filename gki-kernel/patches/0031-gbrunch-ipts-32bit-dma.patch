@@ -1,0 +1,27 @@
+From: GBRUNCH
+Subject: [PATCH] HID: ipts: allocate the DMA buffers below 4 GiB
+
+The IPTS PCI function bypasses the IOMMU (quirk_iommu_ipts), so the ME writes to the physical
+addresses it is given. The driver sets a 64-bit DMA mask; the Surface Pro (2017) has RAM above
+4 GiB, and with it 1 KiB pieces of unrelated page cache were overwritten during normal use
+(GBLOG FAT directories broke on most boots, also with CLEAR_MEM_WINDOW on stop; device logs
+2026-12-15). Use a 32-bit mask so the buffers stay in low memory.
+
+diff --git a/drivers/hid/ipts/main.c b/drivers/hid/ipts/main.c
+index fb5b5c13e..17169e4fe 100644
+--- a/drivers/hid/ipts/main.c
++++ b/drivers/hid/ipts/main.c
+@@ -33,9 +33,10 @@ static int ipts_set_dma_mask(struct mei_cl_device *cldev)
+ 	if (!cldev)
+ 		return -EFAULT;
+ 
+-	if (!dma_coerce_mask_and_coherent(&cldev->dev, DMA_BIT_MASK(64)))
+-		return 0;
+-
++	/*
++	 * 32-bit only: the ME of the Surface Pro (2017) bypasses the IOMMU and, with buffers above
++	 * 4 GiB, wrote touch data to other pages. The buffers are small, so low memory is enough.
++	 */
+ 	return dma_coerce_mask_and_coherent(&cldev->dev, DMA_BIT_MASK(32));
+ }
+ 

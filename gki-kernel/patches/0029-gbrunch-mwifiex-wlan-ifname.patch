@@ -1,0 +1,21 @@
+From: GBRUNCH
+Subject: [PATCH] wifi: mwifiex: name the default station interface wlan%d
+
+Android's Wi-Fi HAL and wificond look for the station interface by the name wlan0 (wifi.interface
+defaults to wlan0), but mwifiex creates it as mlan0, so on the Surface Pro (2017) the HAL fails with
+"Unknown iface name: wlan0" and Wi-Fi stays off. Create the default station interface as wlan%d.
+The optional AP and Wi-Fi Direct interfaces keep their uap%d and wfd%d names.
+
+diff --git a/drivers/net/wireless/marvell/mwifiex/main.c b/drivers/net/wireless/marvell/mwifiex/main.c
+index ff177b06f..7f70a03c2 100644
+--- a/drivers/net/wireless/marvell/mwifiex/main.c
++++ b/drivers/net/wireless/marvell/mwifiex/main.c
+@@ -605,7 +605,7 @@ static int _mwifiex_fw_dpc(const struct firmware *firmware, void *context)
+ 	rtnl_lock();
+ 	wiphy_lock(adapter->wiphy);
+ 	/* Create station interface by default */
+-	wdev = mwifiex_add_virtual_intf(adapter->wiphy, "mlan%d", NET_NAME_ENUM,
++	wdev = mwifiex_add_virtual_intf(adapter->wiphy, "wlan%d", NET_NAME_ENUM,
+ 					NL80211_IFTYPE_STATION, NULL);
+ 	if (IS_ERR(wdev)) {
+ 		mwifiex_dbg(adapter, ERROR,

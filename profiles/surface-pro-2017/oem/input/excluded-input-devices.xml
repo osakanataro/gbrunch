@@ -1,0 +1,11 @@
+<!-- GBRUNCH Surface Pro 2017: input devices Android's InputReader does not open (bind-mounted over
+     /vendor/etc/excluded-input-devices.xml; the first entry is Ruby's own). Touch and pen come from iptsd's
+     "IPTSD Virtual Touchscreen/Stylus" uinput devices; the kernel IPTS inputs (HID id 045E:001F on this
+     model, device log 2026-12-15) are excluded as on the Surface Pro 7, whose removal on suspend held
+     wakeup sources. -->
+<devices>
+    <device name="Power Button"/>
+    <device name="IPTS 045E:001F"/>
+    <device name="IPTS 045E:001F Touchscreen"/>
+    <device name="IPTS 045E:001F Stylus"/>
+</devices>

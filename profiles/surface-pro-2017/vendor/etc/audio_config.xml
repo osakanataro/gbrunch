@@ -1,0 +1,55 @@
+<?xml version='1.0' encoding='utf-8'?>
+<audio_config>
+	<!-- GBRUNCH surface-pro-2017: snd_hda_intel card PCH, Realtek ALC298 (Ubuntu Live USB 2026-12-15, /proc/asound).
+	PCMs: 0 ALC298 Analog (speaker and headphone out, mics in), 3/7/8 HDMI 0-2.
+	Pins: 0x14 internal speaker, 0x21 headphone (3.5 mm jack, input device "HDA Intel PCH Headphone"), 0x18 the
+	jack's mic with its own presence detect ("Mic Jack", input device "HDA Intel PCH Mic"), 0x12 internal mic.
+	DRAS requires JackSwitch in a Headphone section (2 = SW_HEADPHONE_INSERT, as in Ruby). -->
+	<SoundCardName>hw:PCH</SoundCardName>
+	<HiFi>
+		<Headphone>
+			<PlaybackPCM>hw:PCH,0</PlaybackPCM>
+			<JackDev>HDA Intel PCH Headphone</JackDev>
+			<JackSwitch>2</JackSwitch>
+			<DSPLatency>0</DSPLatency>
+		</Headphone>
+		<Mic>
+			<CapturePCM>hw:PCH,0</CapturePCM>
+			<JackDev>HDA Intel PCH Mic</JackDev>
+			<CaptureChannelMap>
+				<FL>0</FL>
+				<FR>1</FR>
+			</CaptureChannelMap>
+			<IntrinsicSensitivity>-2600</IntrinsicSensitivity>
+			<DSPLatency>0</DSPLatency>
+		</Mic>
+		<InternalMic>
+			<CapturePCM>hw:PCH,0</CapturePCM>
+			<CaptureChannelMap>
+				<FL>0</FL>
+				<FR>1</FR>
+			</CaptureChannelMap>
+			<IntrinsicSensitivity>-2600</IntrinsicSensitivity>
+			<DSPLatency>0</DSPLatency>
+		</InternalMic>
+		<Speaker>
+			<PlaybackPCM>hw:PCH,0</PlaybackPCM>
+			<DSPLatency>0</DSPLatency>
+		</Speaker>
+		<HDMI1>
+			<PlaybackPCM>hw:PCH,3</PlaybackPCM>
+			<JackDev>HDA Intel PCH HDMI/DP,pcm=3</JackDev>
+			<PlaybackChannels>2</PlaybackChannels>
+		</HDMI1>
+		<HDMI2>
+			<PlaybackPCM>hw:PCH,7</PlaybackPCM>
+			<JackDev>HDA Intel PCH HDMI/DP,pcm=7</JackDev>
+			<PlaybackChannels>2</PlaybackChannels>
+		</HDMI2>
+		<HDMI3>
+			<PlaybackPCM>hw:PCH,8</PlaybackPCM>
+			<JackDev>HDA Intel PCH HDMI/DP,pcm=8</JackDev>
+			<PlaybackChannels>2</PlaybackChannels>
+		</HDMI3>
+	</HiFi>
+</audio_config>

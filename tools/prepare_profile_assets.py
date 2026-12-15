@@ -700,6 +700,117 @@ on property:sys.boot_completed=1 && property:persist.gbrunch.debugfs=1
   ]},
 }
 
+
+# Microsoft Surface Pro (5th generation, 2017; DMI product "Surface Pro", SKU Surface_Pro_1807): the Kaby Lake CPU of
+# the LIFEBOOK U938/S (same emulation and libcrypto/libz copies) with the Surface parts of the Pro 7 (SAM, IPTS and
+# iptsd, panel). Dual boot on the internal SSD next to Windows (tools/usb/install-dualboot-ab.sh). Device tests 2026-12-15:
+# touch, pen, speaker, headset and internal mic, Wi-Fi (kernel patch 0029: interface wlan0), power and volume buttons,
+# battery, s2idle sleep and resume OK; no auto-rotation (the sensor hub of this generation has no Linux driver) and no
+# IPU3 camera. IPTS writes through the IOMMU bypass corrupted page cache (GBLOG broke on most boots) until patches
+# 0030 (CLEAR_MEM_WINDOW on stop) and 0031 (32-bit DMA buffers); with both, three boots in a row stayed clean.
+PROFILES['surface-pro-2017']={
+  'board':'Surface Pro',
+  'kernel':True,
+  'stock_modules':False,
+  'compat_sha256':None,  # not pinned yet
+  'evidence':'Ubuntu Live USB inventory and dual-boot Android tests on the device 2026-12-15 (touch, pen, audio, Wi-Fi, buttons, battery, sleep OK)',
+  # s2idle is the only sleep state the firmware offers (/sys/power/mem_sleep on the Live USB).
+  'cmdline_append':'androidboot.gbrunch_kernel=gbrunch-sp2017',
+  'logger_capture':True,
+  'oem_files':[('surface/iptsd.sh','vendor_configs_file'),('surface/pentilt.sh','vendor_configs_file'),
+               ('power/powerlog.sh','vendor_configs_file'),('input/excluded-input-devices.xml','vendor_configs_file'),
+               ('audio/hal_audio.xml','vendor_configs_file'),('audio/audio_config.xml','vendor_configs_file'),
+               ('audio/mixer_paths.xml','vendor_configs_file')],
+  'init_binds':[('/oem/audio/hal_audio.xml','/vendor/etc/data/hal_configs/audio_default.xml'),
+                ('/oem/audio/hal_audio.xml','/vendor/etc/data/hal_configs/audio_alc5682i_tas2563rppr.xml'),
+                ('/oem/audio/audio_config.xml','/vendor/etc/audio/sof-rt5682_alc5682ivs_tas2563/audio_config.xml'),
+                ('/oem/audio/mixer_paths.xml','/vendor/etc/audio/sof-rt5682_alc5682ivs_tas2563/mixer_paths.xml'),
+                ('/oem/audio/mixer_paths.xml','/vendor/etc/mixer_paths.xml'),
+                ('/oem/input/excluded-input-devices.xml','/vendor/etc/excluded-input-devices.xml')],
+  # The panel is the Pro 7's (12.3" 2736x1824, 267 dpi): the same density and SurfaceFlinger wake-up durations.
+  'init_early':['setprop qemu.sf.lcd_density 240',
+                'setprop debug.sf.late.sf.duration 10500000','setprop debug.sf.late.app.duration 16600000',
+                'setprop debug.sf.early.sf.duration 10500000','setprop debug.sf.early.app.duration 16600000',
+                'setprop debug.sf.earlyGl.sf.duration 10500000','setprop debug.sf.earlyGl.app.duration 16600000'],
+  'oem_surface':PROFILES['surface-pro-7']['oem_surface'],
+  'policy_rules':[r for r in PROFILES['surface-pro-7']['policy_rules']
+                  if r[1] not in ('audio_device','proc_asound','vendor_firmware_file')],
+  'init_post_fs_data':['start gbrunch.iptsd'],
+  # Emulation counters (as on the U938) and the touch/Wi-Fi/SAM kernel messages.
+  'logger_extra':PROFILES['fujitsu-lifebook-u938']['logger_extra']+
+    '    capture "$n-touch.txt" sh -c \'dmesg | grep -iE "ipts|hidraw|uinput|mwifiex|surface|ssam" | tail -80;'
+    ' echo "== gbrunch-iptsd (logcat)"; logcat -d -s gbrunch-iptsd:V | tail -80; echo "== /dev nodes";'
+    ' ls -lZ /dev/hidraw* /dev/uinput 2>&1; echo "== input devices";'
+    ' for d in /sys/class/input/input*; do echo "$d $(cat $d/name 2>/dev/null)"; done; echo "== service";'
+    ' getprop init.svc.gbrunch.iptsd; echo "== avc (kernel)"; dmesg | grep -E "avc:.*scontext=u:r:shell" | tail -40;'
+    ' echo "== dumpsys input"; dumpsys -t 5 input | head -120\'\n',
+  'init_append':'''
+service gbrunch.iptsd /system/bin/sh /oem/surface/iptsd.sh
+    class late_start
+    user system
+    group system uhid input
+    priority -10
+    seclabel u:r:shell:s0
+    disabled
+
+service gbrunch.powerlog /system/bin/sh /oem/power/powerlog.sh
+    class late_start
+    capabilities SYSLOG
+    user shell
+    group shell system log readproc
+    seclabel u:r:shell:s0
+    disabled
+    oneshot
+
+service gbrunch.pentilt /system/bin/sh /oem/surface/pentilt.sh
+    class late_start
+    user shell
+    group shell input log
+    seclabel u:r:shell:s0
+    disabled
+    oneshot
+
+on property:sys.boot_completed=1
+    write /sys/power/pm_debug_messages 1
+    start gbrunch.powerlog
+    start gbrunch.pentilt
+''',
+  'vendor_files':[
+   {'path':'etc/audio_config.xml','src':'vendor/etc/audio_config.xml','template':'/etc/audio_policy_configuration.xml'},
+   {'path':'etc/mixer_paths.xml','src':'vendor/etc/mixer_paths.xml','template':'/etc/audio_policy_configuration.xml'},
+   {'path':'etc/volume_curves.xml','copy_from':'/etc/audio/sof-rt5682_alc5682ivs_tas2563/volume_curves.xml',
+    'template':'/etc/audio_policy_configuration.xml'},
+   {'path':'overlay/GbrunchScrollbarOverlay.apk','src':'../hp-dragonfly-g4/vendor/overlay/GbrunchScrollbarOverlay.apk',
+    'sha256':'a6c790663bdac1b22f4677cc074b0906e22dd51d9b2624b01c718b843926281e',
+    'template':'/overlay/framework-res__ruby__auto_generated_rro_vendor.apk'},
+  ],
+  # The IPU3 cameras have no HAL here: drop Ruby's MIPI camera provider, which otherwise restarts every 5 s (U938).
+  'rc_drop_imports':['import /vendor/etc/init/android.hardware.camera.provider@2.7-service-legacy-wrapper.rc'],
+  'sha_less_libcrypto':PROFILES['fujitsu-lifebook-u938']['sha_less_libcrypto'],
+  # early-init: the SAM on the LPSS UART and what hangs off it (the battery and thermal ACPI methods of this
+  # generation go through the Surface ACPI Notify bridge), lid wake, buttons. post-fs-data: PCI/USB devices and
+  # audio (codec drivers before the controller, as on the U938), IPTS, power management.
+  'oem_modules':[{'module':m,'stage':'early-init'} for m in [
+                  'surface_aggregator_registry','surface_acpi_notify','surface_platform_profile','surface_gpe',
+                  'surfacepro3_button','soc_button_array']]+
+                [{'module':m,'stage':'post-fs-data'} for m in [
+                  'mwifiex_pcie','btusb','snd_hda_codec_alc269','snd_hda_codec_intelhdmi','snd_hda_intel','ipts',
+                  'r8152','cdc_ether','cdc_ncm','ax88179_178a','asix',
+                  'intel_pmc_core','intel_pmc_core_pltdrv','intel_rapl_msr','x86_pkg_temp_thermal',
+                  'processor_thermal_device_pci_legacy','int3400_thermal','int3403_thermal','fan','suspend_notifier']],
+  'files':[
+   {'name':'i915/kbl_dmc_ver1_04.bin','target':'initrd','sha256':'2cde41c3e5ad181423bcc3e98ff9c49f743c88f18646af4d0b3c3a9664b831a1','bytes':8840},
+   # Marvell 88W8897 (11ab:2b38): the same file the Ubuntu Live USB loads on this device.
+   {'name':'mrvl/pcie8897_uapsta.bin','target':'oem','sha256':'cf4f51f41bd7ef4d7fe65fb76b8a2a0897bc70a0742bc4aea13d93b03fffd03a','bytes':723540},
+   {'name':'LICENCE.Marvell','target':'license','sha256':'2d6062d63b91eb750bf741498691604f75184b9fee97608ec537cd09bd6a42b4','bytes':1152},
+   {'name':'LICENSE.i915','target':'license','sha256':'8542aeabf2761935122d693561e16766ce1bcc2b0d003204f9040b7d6d929f2e','bytes':2080},
+   {'name':'LICENCE.rtlwifi_firmware.txt','target':'license','sha256':'a61351665b4f264f6c631364f85b907d8f8f41f8b369533ef4021765f9f3b62e','bytes':2115},
+   {'name':'rtl_nic/rtl8153a-3.fw','target':'oem','sha256':'c7099a1b0fc80e02ff7276aacbb08b5771e2f5c763fb76a7a8df3a89d58d8208','bytes':1440},
+   {'name':'rtl_nic/rtl8153a-4.fw','target':'oem','sha256':'9cdafb4b6caa944c35b6ccb0ab7563ff377a36f38720b5b1eb35d90ecd756cd5','bytes':712},
+   {'name':'rtl_nic/rtl8153b-2.fw','target':'oem','sha256':'137c9c752e8648ecfcf3b74ffc7d675c098145c222e2969721e6257af31716bc','bytes':1880},
+  ],
+}
+
 ENV=dict(os.environ,E2FSPROGS_FAKE_TIME=FAKE_TIME)
 
 def sha(path):

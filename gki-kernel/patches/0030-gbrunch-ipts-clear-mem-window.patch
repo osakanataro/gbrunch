@@ -1,0 +1,72 @@
+From: GBRUNCH
+Subject: [PATCH] HID: ipts: clear the memory window before freeing the DMA buffers
+
+Stopping IPTS (module removal, system shutdown, and every mode switch iptsd makes at start) sends
+QUIESCE_IO and then frees the data, feedback and doorbell buffers, but never tells the ME to drop the
+addresses it got with SET_MEM_WINDOW. The IPTS PCI function bypasses the IOMMU (quirk_iommu_ipts),
+so on the Surface Pro (2017), an EDS 1 device, the ME later writes into the freed pages, also after a
+reboot: page cache was overwritten with 1 KiB of foreign data and the GBLOG FAT filesystem broke on
+most boots (device logs 2026-12-15; two consecutive boots without ipts.ko were needed for a clean one).
+
+Send CLEAR_MEM_WINDOW after the receiver stops and free the buffers only when the ME confirms it. If
+it does not, keep (leak) the buffers instead of handing pages to the allocator the device may still
+write to.
+
+diff --git a/drivers/hid/ipts/control.c b/drivers/hid/ipts/control.c
+index 5360842d2..a92a0ef51 100644
+--- a/drivers/hid/ipts/control.c
++++ b/drivers/hid/ipts/control.c
+@@ -423,6 +423,36 @@ int ipts_control_start(struct ipts_context *ipts)
+ 	return 0;
+ }
+ 
++/*
++ * Make the ME forget the buffer addresses given by SET_MEM_WINDOW. QUIESCE_IO only pauses the data
++ * flow; without this the ME keeps the old addresses, and on EDS 1 devices (Surface Pro 2017) it
++ * later writes touch data into the freed pages, also after a reboot.
++ */
++static int ipts_control_clear_mem_window(struct ipts_context *ipts)
++{
++	int ret = 0;
++	struct ipts_response rsp = { 0 };
++
++	ret = ipts_cmd_send(ipts, IPTS_CMD_CLEAR_MEM_WINDOW, NULL, 0);
++	if (ret) {
++		dev_err(ipts->dev, "CLEAR_MEM_WINDOW: send failed: %d\n", ret);
++		return ret;
++	}
++
++	ret = ipts_cmd_recv(ipts, IPTS_CMD_CLEAR_MEM_WINDOW, &rsp);
++	if (ret) {
++		dev_err(ipts->dev, "CLEAR_MEM_WINDOW: recv failed: %d\n", ret);
++		return ret;
++	}
++
++	if (rsp.status != IPTS_STATUS_SUCCESS) {
++		dev_err(ipts->dev, "CLEAR_MEM_WINDOW: cmd failed: %d\n", rsp.status);
++		return -EBADR;
++	}
++
++	return 0;
++}
++
+ static int _ipts_control_stop(struct ipts_context *ipts)
+ {
+ 	int ret = 0;
+@@ -439,6 +469,16 @@ static int _ipts_control_stop(struct ipts_context *ipts)
+ 		return ret;
+ 	}
+ 
++	/*
++	 * If the ME does not confirm, keep the buffers: leaking them is safe, freeing them is not.
++	 */
++	ret = ipts_control_clear_mem_window(ipts);
++	if (ret) {
++		dev_err(ipts->dev, "Keeping DMA buffers, the device may still write to them\n");
++		memset(&ipts->resources, 0, sizeof(ipts->resources));
++		return 0;
++	}
++
+ 	ret = ipts_resources_free(&ipts->resources);
+ 	if (ret) {
+ 		dev_err(ipts->dev, "Failed to free resources: %d\n", ret);

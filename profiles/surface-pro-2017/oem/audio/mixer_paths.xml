@@ -1,0 +1,40 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mixer enum_mixer_numeric_fallback="true">
+	<!-- GBRUNCH surface-pro-2017: control names and ranges read on the device (Ubuntu Live USB 2026-12-15, amixer):
+	Realtek ALC298 (subsystem 10ec:1104) through the HDA generic parser. Speaker, Headphone and Master volumes are
+	0-127 with 0 dB at 127 (Master 87 = -20 dB, as the Live USB left it); Capture Volume 0-127 (93 = +13 dB); the mic
+	boosts 0-3 in 10 dB steps. There is no Capture Source control: the internal mic (pin 0x12) and the jack mic
+	(pin 0x18, "Mic Jack") are switched by the codec's auto-mic, so both mic paths only open the capture switch.
+	As on the LIFEBOOK U938/S, both output paths unmute both outputs and Auto-Mute mutes the speaker while
+	headphones are plugged in. -->
+	<ctl name="Auto-Mute Mode" value="Enabled" />
+	<ctl name="Loopback Mixing" value="Disabled" />
+	<ctl name="Master Playback Switch" value="1" />
+	<ctl name="Master Playback Volume" value="127" />
+	<ctl name="Speaker Playback Switch" value="0 0" />
+	<ctl name="Speaker Playback Volume" value="127 127" />
+	<ctl name="Headphone Playback Switch" value="0 0" />
+	<ctl name="Headphone Playback Volume" value="127 127" />
+	<ctl name="Mic Playback Switch" value="0 0" />
+	<ctl name="Capture Switch" value="0 0" />
+	<ctl name="Capture Volume" value="93 93" />
+	<ctl name="Internal Mic Boost Volume" value="1 1" />
+	<ctl name="Mic Boost Volume" value="1 1" />
+	<path name="Speaker">
+		<ctl name="Speaker Playback Switch" value="1 1" />
+		<ctl name="Headphone Playback Switch" value="1 1" />
+	</path>
+	<path name="Headphone">
+		<ctl name="Speaker Playback Switch" value="1 1" />
+		<ctl name="Headphone Playback Switch" value="1 1" />
+	</path>
+	<path name="InternalMic">
+		<ctl name="Capture Switch" value="1 1" />
+	</path>
+	<path name="Mic">
+		<ctl name="Capture Switch" value="1 1" />
+	</path>
+	<path name="HDMI1" />
+	<path name="HDMI2" />
+	<path name="HDMI3" />
+</mixer>

@@ -23,6 +23,10 @@ PROFILES=[
     {'name':'FUJITSU LIFEBOOK U938/S','status':'profile','vendor':'FUJITSU',
      'product':'FMVU14003','board':'FJNB2B5',
      'requires':['androidboot.gbrunch_kernel=gbrunch-u938']},
+    # Kaby Lake Surface Pro (2017): replacement kernel as on the LIFEBOOK, plus the Surface drivers.
+    {'name':'Microsoft Surface Pro (2017)','status':'profile','vendor':'Microsoft Corporation',
+     'product':'Surface Pro','board':'Surface Pro',
+     'requires':['androidboot.gbrunch_kernel=gbrunch-sp2017']},
 ]
 
 def admitted(cmd):
