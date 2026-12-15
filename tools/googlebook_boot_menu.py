@@ -64,7 +64,7 @@ def command_line(config):
         raise ValueError('Missing boot partition UUID')
     return cmd
 
-def render(cmd,template=False,amd=False,kernel=None):
+def render(cmd,template=False,amd=False,kernel=None,font=False):
     if not cmd or any(c in cmd for c in '\n\r\x00\'";$`{}\\#&|<>'):
         raise ValueError('Unsafe GRUB command line')
     if not template and 'androidboot.init_rc=/oem/init.gbrunch.rc' not in cmd:
@@ -76,11 +76,24 @@ def render(cmd,template=False,amd=False,kernel=None):
              'Loading GBRUNCH replacement kernel '+kernel+' and its modules.')
     # Both entries share the exact kernel, ramdisk and verbose logger settings.
     # This changes hardware admission only, never partition/source verification.
+    # font: the profile ships /EFI/GBRUNCH/font.pf2 (a larger font for high-resolution panels, where the firmware's
+    # text console is unreadably small). GRUB then draws the menu itself (gfxterm); without the file it falls back.
+    # serial is appended on its own line: on machines without a serial port (Surface) 'terminal_output gfxterm serial'
+    # fails as a whole and leaves the firmware console in place.
+    terminal = ('''if loadfont /EFI/GBRUNCH/font.pf2; then
+ insmod efi_gop
+ insmod gfxterm
+ set gfxmode=auto
+ terminal_output gfxterm
+ terminal_output --append serial
+else
+ terminal_output console serial
+fi
+''' if font else 'terminal_output console serial\n')
     config = '''set timeout=10
 set default=0
 serial --unit=0 --speed=115200
-terminal_output console serial
-function gbrunch_boot {
+'''+terminal+'''function gbrunch_boot {
  echo \''''+loading+'''\'
  echo 'Android logs: independent GBLOG partition, Android-Logs directory.'
  echo 'Allow three minutes before collecting logs; early failures may not save logs.'

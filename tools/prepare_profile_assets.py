@@ -107,6 +107,8 @@ PROFILES={
   # dsp_driver=3: SOF (snd_soc_avs would otherwise claim the Ice Lake DSP). Note that options for modules loaded by init's
   # insmod are NOT taken from the kernel command line (only modprobe does that); the Pro 7 needs none (no DMIC).
   'cmdline_append':'androidboot.gbrunch_kernel=gbrunch-sp7 snd_intel_dspcfg.dsp_driver=3',
+  # GRUB menu: the firmware text console is tiny at 2736x1824 (32 px looked no larger on the Surface Pro 2017); 64 px.
+  'grub_font_px':64,
   'logger_capture':True,
   # Touchscreen/pen: iptsd (surface/build-iptsd.sh, --surface WORK/out) under /oem/surface, started by the wrapper
   # below once ipts.ko has created the IPTS hidraw device. It runs in the shell domain (like the GBRUNCH logger) as
@@ -716,6 +718,8 @@ PROFILES['surface-pro-2017']={
   'evidence':'Ubuntu Live USB inventory and dual-boot Android tests on the device 2026-12-15 (touch, pen, audio, Wi-Fi, buttons, battery, sleep OK)',
   # s2idle is the only sleep state the firmware offers (/sys/power/mem_sleep on the Live USB).
   'cmdline_append':'androidboot.gbrunch_kernel=gbrunch-sp2017',
+  # GRUB menu: the firmware text console is tiny at 2736x1824 (32 px looked no larger on the Surface Pro 2017); 64 px.
+  'grub_font_px':64,
   'logger_capture':True,
   'oem_files':[('surface/iptsd.sh','vendor_configs_file'),('surface/pentilt.sh','vendor_configs_file'),
                ('power/powerlog.sh','vendor_configs_file'),('input/excluded-input-devices.xml','vendor_configs_file'),
@@ -1185,6 +1189,13 @@ def main():
         if kit.is_file():
             if json.loads(kit.read_text()).get('profile')!=a.profile:raise ValueError('kit.json profile mismatch')
             shutil.copyfile(kit,tmp/'kit.json')
+        # GRUB menu font for high-resolution panels (googlebook_boot_menu.render font=True): DejaVu Sans Mono from the
+        # build host (fonts-dejavu-core, free licence) converted by the host's grub-mkfont.
+        if profile.get('grub_font_px'):
+            ttf=pathlib.Path('/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf')
+            if not ttf.is_file() or not shutil.which('grub-mkfont'):
+                raise SystemExit('grub_font_px needs grub-mkfont and fonts-dejavu-core on the build host')
+            subprocess.run(['grub-mkfont','-s',str(int(profile['grub_font_px'])),'-o',str(tmp/'grub-font.pf2'),str(ttf)],check=True)
         record={'profile':a.profile,'board':profile['board'],'cmdline_append':profile.get('cmdline_append',''),'status':'profile: inventory-matched, Android boot not yet observed',
                 'policy_rules':[list(r) for r in profile.get('policy_rules',[])],
                 'evidence':profile['evidence'],'source':SOURCE,'source_kit_compat_sha256':manifest['files']['compat.ext4'],
@@ -1192,6 +1203,7 @@ def main():
                 'oem_modules':[{'file':m['file'],'sha256':m['sha256'],'stage':m['stage']} for m in mods if 'stock' not in m]}
         # Libraries build_odm_experiment.py replaces by SHA-NI-free copies (tools/sha_less_libcrypto.py).
         if profile.get('sha_less_libcrypto'):record['sha_less_libcrypto']=profile['sha_less_libcrypto']
+        if profile.get('grub_font_px'):record['grub_font']={'file':'grub-font.pf2','px':int(profile['grub_font_px']),'sha256':sha(tmp/'grub-font.pf2')}
         if kspec:record['kernel']={'release':kspec['release'],'sha256':kspec['kernel_sha256'],'source_commit':kspec['source_commit'],'patches':kspec['patches']}
         (tmp/('profile-'+a.profile+'.json')).write_text(json.dumps(record,indent=2)+'\n')
         files={}

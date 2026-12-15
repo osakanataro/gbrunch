@@ -178,9 +178,15 @@ def main():
         fat.unlink()  # All verified outputs are read; release the local VM scratch disk.
         vb=blobs['vbmeta_a'];vs=256+int.from_bytes(vb[12:20],'big')+int.from_bytes(vb[20:28],'big')
         cmd=manifest['cmdline'].replace('BOOT_GUID',by['boot_a']['guid']).replace('VBMETA_SIZE',str(vs)).replace('VBMETA_DIGEST',hashlib.sha256(vb[:vs]).hexdigest())
-        (w/'grub.cfg').write_text(render_boot_menu(cmd,kernel=replacement['release'] if replacement else None))
+        # A profile's GRUB menu font (prepare_profile_assets.py grub_font_px), listed in the asset manifest.
+        font=assets/'grub-font.pf2'
+        if 'grub-font.pf2' in manifest['files']:
+            assert hashlib.sha256(font.read_bytes()).hexdigest()==manifest['files']['grub-font.pf2']
+        else:font=None
+        (w/'grub.cfg').write_text(render_boot_menu(cmd,kernel=replacement['release'] if replacement else None,font=font is not None))
         esp=w/'esp.fat';shutil.copyfile(assets/'esp-template.fat',esp)
-        for file,n in [(w/'kernel','kernel'),(w/'initrd.gz','initrd.gz'),(w/'grub.cfg','grub.cfg')]:run('mcopy','-o','-i',esp,file,'::/EFI/GBRUNCH/'+n)
+        for file,n in [(w/'kernel','kernel'),(w/'initrd.gz','initrd.gz'),(w/'grub.cfg','grub.cfg')]+([(font,'font.pf2')] if font else []):
+            run('mcopy','-o','-i',esp,file,'::/EFI/GBRUNCH/'+n)
         logfat=w/'logs.fat'
         with logfat.open('xb') as f:f.truncate(256<<20)
         run('mformat','-i',logfat,'-F','-T','524288','-v','GBRUNCH_LOG','::')
