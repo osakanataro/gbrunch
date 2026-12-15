@@ -21,3 +21,29 @@ devices appear as "IPTS Touchscreen" and "IPTS Stylus").
 
 The output is byte-reproducible (fixed prefix maps, no build ids, stripped); the hashes are pinned in the
 profile's `oem_surface` list. The binaries also run on a Linux host for a quick `--help` check.
+
+## LTE (Surface Pro LTE Advanced)
+
+`build-gbrunch-lte.sh WORK` builds `gbrunch-lte.c` into `WORK/out/bin/gbrunch-lte` (same NDK, static, reproducible).
+Ruby's image ships no radio HAL for this modem (USB 045e:094a, MBIM), so the profile offers its data session to
+Android as wired Ethernet instead:
+
+* The kernel needs `cdc_mbim` and patch 0032: the modem refuses MBIM OPEN until the host has sent
+  SET_NTB_INPUT_SIZE. `gbrunch-lte` also sends it through sysfs if OPEN fails.
+* `gbrunch-lte` (init service `gbrunch.lte`, started at `sys.boot_completed`, SELinux domain `gbrunch_lte` from
+  `tools/build_odm_experiment.py`) checks the SIM, turns the radio on, waits for registration and opens an IPv4
+  session. It moves the modem's network interface into a private network namespace with NAT and a DHCP server,
+  and hands Android the other end of a veth pair, `eth9`: EthernetService gets 10.250.0.2/30 and validates it like
+  any wired network. When the session drops, `eth9` goes down until it is back.
+* The APN comes from `LTE.txt` at the root of the GBLOG partition (FAT; writable from Windows or Linux):
+
+  ```
+  apn=<APN>
+  user=<user name, if any>
+  password=<password, if any>
+  auth=none|pap|chap|mschapv2
+  ```
+
+  Without that file the service leaves the modem alone. Messages: `dmesg | grep gbrunch-lte`.
+* Data only: Android shows a wired network, not a mobile one (no signal bars, SIM state, APN settings or SMS).
+  IPv4 only.

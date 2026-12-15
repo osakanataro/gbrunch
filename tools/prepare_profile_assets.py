@@ -736,7 +736,13 @@ PROFILES['surface-pro-2017']={
                 'setprop debug.sf.late.sf.duration 10500000','setprop debug.sf.late.app.duration 16600000',
                 'setprop debug.sf.early.sf.duration 10500000','setprop debug.sf.early.app.duration 16600000',
                 'setprop debug.sf.earlyGl.sf.duration 10500000','setprop debug.sf.earlyGl.app.duration 16600000'],
-  'oem_surface':PROFILES['surface-pro-7']['oem_surface'],
+  # gbrunch-lte (surface/build-gbrunch-lte.sh): the LTE modem as wired Ethernet for Android ('lte_mbim' below).
+  'oem_surface':PROFILES['surface-pro-7']['oem_surface']+[
+   {'file':'bin/gbrunch-lte','sha256':'78e47f68bea2efdcc842c35293587649ad507682db830353ca8b1993f61e2378','mode':'0755'}],
+  # LTE (SKU 1807, Surface Pro LTE Advanced): build_odm_experiment.py adds the gbrunch.lte service and its SELinux
+  # domain. It reads the APN from LTE.txt at the root of the GBLOG partition (apn=, user=, password=, auth=); without
+  # that file the modem is left alone. Data only: no SIM/signal UI, no SMS (Ruby ships no radio HAL for it).
+  'lte_mbim':True,
   'policy_rules':[r for r in PROFILES['surface-pro-7']['policy_rules']
                   if r[1] not in ('audio_device','proc_asound','vendor_firmware_file')],
   'init_post_fs_data':['start gbrunch.iptsd'],
@@ -799,7 +805,7 @@ on property:sys.boot_completed=1
                   'surfacepro3_button','soc_button_array']]+
                 [{'module':m,'stage':'post-fs-data'} for m in [
                   'mwifiex_pcie','btusb','snd_hda_codec_alc269','snd_hda_codec_intelhdmi','snd_hda_intel','ipts',
-                  'r8152','cdc_ether','cdc_ncm','ax88179_178a','asix',
+                  'r8152','cdc_ether','cdc_ncm','ax88179_178a','asix','cdc_mbim',
                   'intel_pmc_core','intel_pmc_core_pltdrv','intel_rapl_msr','x86_pkg_temp_thermal',
                   'processor_thermal_device_pci_legacy','int3400_thermal','int3403_thermal','fan','suspend_notifier']],
   'files':[
@@ -1203,6 +1209,7 @@ def main():
                 'oem_modules':[{'file':m['file'],'sha256':m['sha256'],'stage':m['stage']} for m in mods if 'stock' not in m]}
         # Libraries build_odm_experiment.py replaces by SHA-NI-free copies (tools/sha_less_libcrypto.py).
         if profile.get('sha_less_libcrypto'):record['sha_less_libcrypto']=profile['sha_less_libcrypto']
+        if profile.get('lte_mbim'):record['lte_mbim']=True
         if profile.get('grub_font_px'):record['grub_font']={'file':'grub-font.pf2','px':int(profile['grub_font_px']),'sha256':sha(tmp/'grub-font.pf2')}
         if kspec:record['kernel']={'release':kspec['release'],'sha256':kspec['kernel_sha256'],'source_commit':kspec['source_commit'],'patches':kspec['patches']}
         (tmp/('profile-'+a.profile+'.json')).write_text(json.dumps(record,indent=2)+'\n')

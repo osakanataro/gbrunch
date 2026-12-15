@@ -99,6 +99,25 @@ AB_RC=(
     '    setenv GB_MNT /oem/gbboot\n    setenv GB_LOG /oem/gbboot/slotsync.log\n    disabled\n    oneshot\n    shutdown critical\n\n'
     'on shutdown\n    exec_start gbrunch.slotsync_last\n\n')
 
+# Profiles with 'lte_mbim' (Surface Pro LTE Advanced): /oem/surface/bin/gbrunch-lte (surface/gbrunch-lte.c) runs the
+# MBIM modem and offers the data session to Android as wired Ethernet (veth eth9, NAT and DHCP in a private network
+# namespace). It needs network administration, namespaces and the modem node; its domain is permissive for now, so
+# the kernel log records what it uses (avc ... permissive=1) for a later fixed rule set.
+LTE_TYPES=b"""
+;; gbrunch: domain of /oem/surface/bin/gbrunch-lte (permissive while its needs are recorded)
+(type gbrunch_lte)
+(roletype r gbrunch_lte)
+(typeattributeset domain (gbrunch_lte))
+(typepermissive gbrunch_lte)
+"""
+LTE_RULES=[('init','gbrunch_lte','process','transition,rlimitinh,siginh,noatsecure'),
+           ('init','vendor_file','file','read,open,execute,getattr,map'),
+           ('gbrunch_lte','vendor_file','file','entrypoint,read,open,execute,getattr,map')]
+LTE_RC=('service gbrunch.lte /oem/surface/bin/gbrunch-lte /oem/logs/LTE.txt\n'
+        '    class late_start\n    user root\n    group root system radio inet\n    seclabel u:r:gbrunch_lte:s0\n'
+        '    disabled\n\n'
+        'on property:sys.boot_completed=1\n    start gbrunch.lte\n\n')
+
 # Profiles with 'sha_less_libcrypto' (CPUs without SHA, VAES or AVX-VNNI): patched libcrypto/libz copies in GBRUNCH
 # /crypto, bound over the image's own by /oem/crypto/gbrunch-shafix.sh, which checks each target's hash first. It runs
 # at early-init (from /oem/crypto/shafix-early.rc, imported right after init.rc so that it follows apexd-bootstrap) for
@@ -309,12 +328,15 @@ def main():
     prof=json.loads(next(a.assets.glob('profile-*.json')).read_text()) if list(a.assets.glob('profile-*.json')) else {}
     shafix=prof.get('sha_less_libcrypto',[])
     if shafix:rules+=SHAFIX_RULES
+    lte=prof.get('lte_mbim')
+    if lte:rules+=LTE_RULES
     for r in rules:assert len(r)==4 and all(re.fullmatch(r'[a-z0-9_,]+',x) for x in r),r
     google_odm_cil=cat(img,'/odm/etc/selinux/odm_sepolicy.cil',V)
     cil=google_odm_cil+b'\n;; gbrunch odm experiment (tools/build_odm_experiment.py)\n'+''.join(
         '(allow %s %s (%s (%s)))\n'%(s,t,c,' '.join(p.split(','))) for s,t,c,p in rules).encode()
     if a.ab:cil=cil.replace(b'\n;; gbrunch odm experiment',AB_TYPES+b'\n;; gbrunch odm experiment',1)
     if shafix:cil=cil.replace(b'\n;; gbrunch odm experiment',SHAFIX_TYPES+b'\n;; gbrunch odm experiment',1)
+    if lte:cil=cil.replace(b'\n;; gbrunch odm experiment',LTE_TYPES+b'\n;; gbrunch odm experiment',1)
     report['policy_rules']=len(rules)
     with tempfile.TemporaryDirectory(prefix='gbrunch-odm-',dir=a.output.parent) as td:
         w=pathlib.Path(td)
@@ -437,6 +459,7 @@ def main():
             (w/'shafix-early.rc').write_text(SHAFIX_EARLY_RC)
             ppa.add_oem_file(compat,w/'shafix-early.rc','/crypto/shafix-early.rc','vendor_file')
             ppa.replace_oem_text(compat,'/init.gbrunch.rc',SHAFIX_IMPORT_ANCHOR,SHAFIX_IMPORT_ANCHOR+'import /oem/crypto/shafix-early.rc\n')
+        if lte:ppa.replace_oem_text(compat,'/init.gbrunch.rc','service gbrunch.skipsetup ',LTE_RC+'service gbrunch.skipsetup ')
         run('e2fsck','-fn',compat,stdout=subprocess.DEVNULL)
         # 5. initrd: first-stage fstab with the stock vendor and /odm from the GBVENDOR partition.
         fstab=(a.assets/'fstab.android-desktop').read_text()

@@ -1,0 +1,77 @@
+From: GBRUNCH
+Subject: [PATCH] net: usb: cdc_mbim: send SET_NTB_INPUT_SIZE to the Microsoft Surface modem
+
+The Surface Pro LTE Advanced modem (045e:094a, "Surface Mobile Broadband") answers MBIM OPEN
+with "Failure" until the host has sent SET_NTB_INPUT_SIZE. cdc_ncm only sends it when the
+size it picks differs from the device's own dwNtbInMaxSize, which is not the case here
+(16384 both). Seen on the device 2026-12-15: writing rx_max through sysfs (which sends the
+request) made the modem answer; LTE registration and an IPv4 data session then worked.
+A similar change was proposed upstream in 2022 ("net: usb: cdc_mbim: adding Microsoft mobile
+broadband modem") and not merged; this one is written independently.
+
+diff --git a/drivers/net/usb/cdc_mbim.c b/drivers/net/usb/cdc_mbim.c
+index dbf01210b..63a0091d0 100644
+--- a/drivers/net/usb/cdc_mbim.c
++++ b/drivers/net/usb/cdc_mbim.c
+@@ -618,6 +618,20 @@ static const struct driver_info cdc_mbim_info_avoid_altsetting_toggle = {
+ 	.data = CDC_MBIM_FLAG_AVOID_ALTSETTING_TOGGLE,
+ };
+ 
++/* The Microsoft "Surface Mobile Broadband" modem (045e:094a, Surface Pro LTE Advanced) answers
++ * MBIM OPEN with "Failure" until the host has sent SET_NTB_INPUT_SIZE.
++ */
++static const struct driver_info cdc_mbim_info_force_ntb_input_size = {
++	.description = "CDC MBIM",
++	.flags = FLAG_NO_SETINT | FLAG_MULTI_PACKET | FLAG_WWAN | FLAG_SEND_ZLP,
++	.bind = cdc_mbim_bind,
++	.unbind = cdc_mbim_unbind,
++	.manage_power = cdc_mbim_manage_power,
++	.rx_fixup = cdc_mbim_rx_fixup,
++	.tx_fixup = cdc_mbim_tx_fixup,
++	.data = CDC_MBIM_FLAG_FORCE_NTB_INPUT_SIZE,
++};
++
+ static const struct usb_device_id mbim_devs[] = {
+ 	/* This duplicate NCM entry is intentional. MBIM devices can
+ 	 * be disguised as NCM by default, and this is necessary to
+@@ -670,6 +684,11 @@ static const struct usb_device_id mbim_devs[] = {
+ 	  .driver_info = (unsigned long)&cdc_mbim_info_avoid_altsetting_toggle,
+ 	},
+ 
++	/* Microsoft Surface Mobile Broadband (Surface Pro LTE Advanced) */
++	{ USB_DEVICE_AND_INTERFACE_INFO(0x045e, 0x094a, USB_CLASS_COMM, USB_CDC_SUBCLASS_MBIM, USB_CDC_PROTO_NONE),
++	  .driver_info = (unsigned long)&cdc_mbim_info_force_ntb_input_size,
++	},
++
+ 	/* default entry */
+ 	{ USB_INTERFACE_INFO(USB_CLASS_COMM, USB_CDC_SUBCLASS_MBIM, USB_CDC_PROTO_NONE),
+ 	  .driver_info = (unsigned long)&cdc_mbim_info_zlp,
+diff --git a/drivers/net/usb/cdc_ncm.c b/drivers/net/usb/cdc_ncm.c
+index 81d7e99fc..420555bcc 100644
+--- a/drivers/net/usb/cdc_ncm.c
++++ b/drivers/net/usb/cdc_ncm.c
+@@ -711,6 +711,12 @@ static int cdc_ncm_setup(struct usbnet *dev)
+ 	def_tx = min_t(u32, CDC_NCM_NTB_DEF_SIZE_TX,
+ 		       le32_to_cpu(ctx->ncm_parm.dwNtbOutMaxSize));
+ 
++	/* Some modems refuse MBIM OPEN until the host has sent SET_NTB_INPUT_SIZE, which
++	 * cdc_ncm_update_rxtx_max() skips when the default equals the device's value.
++	 */
++	if (ctx->drvflags & CDC_MBIM_FLAG_FORCE_NTB_INPUT_SIZE)
++		ctx->rx_max = 0;
++
+ 	/* clamp rx_max and tx_max and inform device */
+ 	cdc_ncm_update_rxtx_max(dev, def_rx, def_tx);
+ 
+diff --git a/include/linux/usb/cdc_ncm.h b/include/linux/usb/cdc_ncm.h
+index 4ac082a63..53675b63c 100644
+--- a/include/linux/usb/cdc_ncm.h
++++ b/include/linux/usb/cdc_ncm.h
+@@ -88,6 +88,7 @@
+ #define CDC_NCM_FLAG_NDP_TO_END			0x02	/* NDP is placed at end of frame */
+ #define CDC_MBIM_FLAG_AVOID_ALTSETTING_TOGGLE	0x04	/* Avoid altsetting toggle during init */
+ #define CDC_NCM_FLAG_PREFER_NTB32 0x08	/* prefer NDP32 over NDP16 */
++#define CDC_MBIM_FLAG_FORCE_NTB_INPUT_SIZE 0x10	/* always send SET_NTB_INPUT_SIZE at bind */
+ 
+ #define cdc_ncm_comm_intf_is_mbim(x)  ((x)->desc.bInterfaceSubClass == USB_CDC_SUBCLASS_MBIM && \
+ 				       (x)->desc.bInterfaceProtocol == USB_CDC_PROTO_NONE)

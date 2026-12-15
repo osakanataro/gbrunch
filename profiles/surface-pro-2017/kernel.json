@@ -16,7 +16,8 @@
     "gki-kernel/patches/0028-gbrunch-hda-headset-jack-type.patch",
     "gki-kernel/patches/0029-gbrunch-mwifiex-wlan-ifname.patch",
     "gki-kernel/patches/0030-gbrunch-ipts-clear-mem-window.patch",
-    "gki-kernel/patches/0031-gbrunch-ipts-32bit-dma.patch"
+    "gki-kernel/patches/0031-gbrunch-ipts-32bit-dma.patch",
+    "gki-kernel/patches/0032-gbrunch-cdc-mbim-microsoft-ntb-input-size.patch"
   ],
   "ramdisk_modules": [
     "i915"
@@ -40,6 +41,8 @@
     "INTEL_PMC_CORE": "m",
     "INTEL_RAPL": "m",
     "GBRUNCH_SUSPEND_NOTIFIER": "m",
-    "SERIAL_8250_DW": "y"
+    "SERIAL_8250_DW": "y",
+    "USB_NET_CDC_MBIM": "m",
+    "USB_WDM": "m"
   }
 }
